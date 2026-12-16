@@ -57,7 +57,7 @@ description: "Task list for despliegue en contenedor para Coolify"
 
 - [X] T010 Añadir en `README.md` la sección "Despliegue en Coolify": build pack Dockerfile, almacenamiento persistente en `/downloads`, variable `SILENT_DOWNLOAD_DIR`, uso de la terminal para ejecutar `silent-download`, y mantener el aviso de uso legítimo (FR-009)
 - [X] T011 Ejecutar `pytest` para confirmar que no hay regresiones (constitución: Flujo de Desarrollo)
-- [ ] T012 Ejecutar `graphify update .` tras los cambios (CLAUDE.md)
+- [X] T012 Ejecutar `graphify update .` tras los cambios (CLAUDE.md)
 
 ## Dependencies & Execution Order
 
