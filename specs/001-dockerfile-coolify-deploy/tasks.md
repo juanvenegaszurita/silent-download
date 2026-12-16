@@ -15,7 +15,7 @@ description: "Task list for despliegue en contenedor para Coolify"
 
 ## Phase 1: Setup
 
-- [ ] T001 [P] Crear `.dockerignore` en la raíz excluyendo `.git`, `.venv`, `__pycache__`, `*.egg-info`, `.pytest_cache`, `graphify-out`, `specs`, `.specify`, `.claude`, `.env*` y archivos de configuración de shell/IDE (FR-007)
+- [X] T001 [P] Crear `.dockerignore` en la raíz excluyendo `.git`, `.venv`, `__pycache__`, `*.egg-info`, `.pytest_cache`, `graphify-out`, `specs`, `.specify`, `.claude`, `.env*` y archivos de configuración de shell/IDE (FR-007)
 
 ## Phase 2: Foundational
 

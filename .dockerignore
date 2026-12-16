@@ -1,0 +1,49 @@
+# Control de versiones y entornos
+.git
+.gitignore
+.gitmodules
+.venv
+venv
+
+# Cachés y artefactos de Python
+__pycache__
+*.pyc
+*.egg-info
+.pytest_cache
+build
+dist
+
+# Secretos
+.env
+.env.*
+.mcp.json
+
+# Tooling, documentación de diseño y pruebas (no necesarios en la imagen)
+.claude
+.specify
+.idea
+.vscode
+graphify-out
+specs
+tests
+CLAUDE.md
+
+# Archivos de shell y configuración local
+.bash_profile
+.bashrc
+.gitconfig
+.profile
+.ripgreprc
+.zprofile
+.zshrc
+
+# Archivos de Docker
+Dockerfile*
+.dockerignore
+
+# Basura del sistema
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.swp
