@@ -49,7 +49,8 @@ Formulario para pedir descargas desde el navegador (URL, video o audio), con est
 silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
 ```
 - Una sola descarga a la vez; si pides otra, se avisa.
-- El archivo se entrega una sola vez (`/api/file`); `SILENT_DOWNLOAD_DIR` aplica solo a la CLI.
+- Un video suelto se entrega una sola vez (`/api/file`) y se borra del servidor; `SILENT_DOWNLOAD_DIR` aplica solo a la CLI.
+- Listas de reproducción: marca «Es una lista de reproducción» y pega una URL con `list=`. Se muestra cada video con su estado (En espera / Descargando / Listo / Error) y un enlace «Guardar»; un video que falla no detiene los demás. Máximo 100 videos por lista. Los archivos quedan disponibles (`/api/file/{n}`) hasta que se inicia otra descarga.
 
 > **Advertencia de seguridad:** la interfaz web **no tiene autenticación**. Cualquiera con acceso a la URL puede descargar contenido desde tu servidor. Protégela en el despliegue (por ejemplo, autenticación básica o SSO en Coolify, o un proxy) y no la expongas sin protección a Internet.
 

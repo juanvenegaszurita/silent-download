@@ -64,7 +64,9 @@ def test_health(client):
 
 
 def test_initial_status_idle(client):
-    assert client.get("/api/status").json() == {"state": "idle", "message": None, "file": None}
+    assert client.get("/api/status").json() == {
+        "state": "idle", "message": None, "file": None, "playlist": False, "items": [],
+    }
 
 
 def test_download_ok_returns_file_name_without_server_path(client, monkeypatch, base):

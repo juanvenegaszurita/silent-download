@@ -1,4 +1,5 @@
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -48,3 +49,37 @@ def download(url: str, mode: Mode, dest: Path) -> Path:
     except YtDlpError as exc:
         raise DownloadError(f"No se pudo descargar: {exc}") from exc
     return filename.with_suffix(".mp3" if mode == "audio" else ".mp4")
+
+
+@dataclass(frozen=True)
+class PlaylistEntry:
+    id: str
+    title: str
+
+    @property
+    def url(self) -> str:
+        return f"https://www.youtube.com/watch?v={self.id}"
+
+
+def list_playlist(url: str, limit: int) -> list[PlaylistEntry]:
+    """Lista los videos de una lista de reproducción sin descargarlos."""
+    opts = {
+        "extract_flat": "in_playlist",
+        "playlistend": limit,
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except YtDlpError as exc:
+        raise DownloadError(f"No se pudo leer la lista de reproducción: {exc}") from exc
+    entries = [
+        PlaylistEntry(e["id"], e.get("title") or e["id"])
+        for e in (info or {}).get("entries") or []
+        if e and len(e.get("id") or "") == 11
+    ]
+    if not entries:
+        raise DownloadError("La lista de reproducción está vacía o no es accesible.")
+    return entries[:limit]
