@@ -137,22 +137,6 @@ def test_history_is_capped(monkeypatch):
     assert [h["job"] for h in client.get("/api/history").json()] == [5, 4, 3]
 
 
-def test_global_concurrency_cap(monkeypatch):
-    release = threading.Event()
-
-    def slow(url, mode, dest, on_progress=None):
-        release.wait(3)
-        return ok_download(url, mode, dest)
-
-    monkeypatch.setattr(web.downloader, "download", slow)
-    monkeypatch.setattr(web, "MAX_CONCURRENT", 2)
-    app = web.create_app()
-    clients = [TestClient(app) for _ in range(3)]
-    codes = [c.post("/api/downloads", json={"url": URL}).status_code for c in clients]
-    assert codes == [202, 202, 409]
-    assert "ocupado" in clients[2].post("/api/downloads", json={"url": URL}).json()["detail"]
-    release.set()
-    wait_for(clients[0], {"done"})
 
 
 def test_idle_sessions_are_evicted_over_the_cap(monkeypatch):

@@ -52,7 +52,14 @@ silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
 - Un video suelto se entrega una sola vez (`/api/file`) y se borra del servidor; `SILENT_DOWNLOAD_DIR` aplica solo a la CLI.
 - Se muestra el porcentaje de descarga (barra y %) del video suelto y de cada video de una lista. El % es aproximado: suma los flujos de imagen y audio y llega a 100 solo al terminar.
 - Reintentar: si un video suelto o una lista fallan, aparece el botón «Reintentar» (repite la petición). En una lista, cada video con error tiene su propio «Reintentar» (`POST /api/downloads/{n}/retry`), que no repite los que ya están listos.
-- Sesiones: cada navegador tiene su propia sesión (cookie `sd_session`, sin login) con su descarga activa y su historial (`/api/history`, últimas 20). Recargar la página no pierde el avance ni el formulario; el historial dura mientras el servidor siga en marcha (está en memoria) y se expulsan las sesiones inactivas por encima de 200. Hay un tope de 3 descargas simultáneas en todo el servidor (`MAX_CONCURRENT`).
+- Sesiones: cada navegador tiene su propia sesión (cookie `sd_session`, sin login) con su descarga activa y su historial (`/api/history`, últimas 20). Recargar la página no pierde el avance ni el formulario; el historial dura mientras el servidor siga en marcha (está en memoria) y se expulsan las sesiones inactivas por encima de 200.
+- Cola de espera y límites anti-abuso (constantes al inicio de `web.py`):
+  - Solo se descargan a la vez `MAX_CONCURRENT` (3); las demás esperan en una cola FIFO y la página muestra «En cola: posición N de M» con un botón «Salir de la cola». Con `MAX_QUEUE` (20) en espera se responde 503.
+  - Cada IP puede tener como mucho `MAX_JOBS_PER_IP` (2) descargas en cola o en curso, aunque cambie de cookie.
+  - Límite de peticiones por IP y minuto: `API_RATE_MAX` (240, cualquier petición) y `POST_RATE_MAX` (6, iniciar descargas o reintentos). Al pasarse: 429 con `Retry-After`. `/health` nunca se limita.
+  - Cuerpo máximo 16 KB y URL máxima 2048 caracteres.
+  - Detrás de un proxy (Coolify) la IP real viene de `X-Forwarded-For`: la imagen define `TRUST_FORWARDED_FOR=1` y se usa la **última** entrada (la que añade el proxy). Sin proxy, no actives esa variable: el encabezado sería falsificable.
+  - Los contadores están en memoria: se reinician con el servidor y no se comparten entre varias réplicas.
 - Tema día / noche / sistema (botón arriba a la derecha; se recuerda en el navegador). Los tokens de color están en `src/silent_download/theme.py` y se sirven en `/theme.css`.
 - Listas de reproducción: marca «Es una lista de reproducción» y pega una URL con `list=`. Se muestra cada video con su estado (En espera / Descargando / Listo / Error) y un enlace «Guardar»; un video que falla no detiene los demás. Máximo 100 videos por lista. Los archivos quedan disponibles (`/api/file/{n}`) hasta que se inicia otra descarga.
 

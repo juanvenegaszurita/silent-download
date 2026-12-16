@@ -10,6 +10,7 @@ navegador de quien los pidió (se guardan en su equipo). No tiene autenticación
 """
 
 import logging
+import math
 import os
 import secrets
 import shutil
@@ -22,11 +23,12 @@ from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from silent_download import downloader
 from silent_download.errors import InvalidURLError, SilentDownloadError
+from silent_download.limits import Scheduler, SlidingWindowLimiter, Ticket
 from silent_download.theme import THEME_CSS
 from silent_download.validators import validate_playlist_url, validate_url
 
@@ -35,7 +37,13 @@ log = logging.getLogger("silent_download.web")
 MAX_PLAYLIST = 100
 MAX_HISTORY = 20  # descargas recordadas por sesión
 MAX_SESSIONS = 200  # sesiones en memoria; se expulsa la menos usada que no esté descargando
-MAX_CONCURRENT = 3  # descargas simultáneas en todo el servidor
+MAX_CONCURRENT = 3  # descargas simultáneas en todo el servidor; el resto espera en cola
+MAX_QUEUE = 20  # descargas esperando turno; con la cola llena se responde 503
+MAX_JOBS_PER_IP = 2  # descargas en cola o en curso por IP (aunque cambie de sesión/cookie)
+RATE_WINDOW = 60  # segundos de la ventana de límite de peticiones
+API_RATE_MAX = 240  # peticiones de cualquier tipo por IP y ventana (el sondeo usa ~30/min)
+POST_RATE_MAX = 6  # peticiones que inician descargas o reintentos por IP y ventana
+MAX_BODY_BYTES = 16 * 1024
 SESSION_COOKIE = "sd_session"
 NO_SESSION_PATHS = {"/health", "/theme.css"}
 
@@ -116,6 +124,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 <div id="status" role="status" aria-live="polite"></div>
 <progress id="bar" max="100" value="0" style="display:none;width:100%;margin-top:.5rem"></progress>
 <button type="button" id="retry-all" style="display:none">Reintentar</button>
+<button type="button" id="cancel-queued" style="display:none">Salir de la cola</button>
 <ul id="items"></ul>
 <section id="history" style="display:none">
   <h2>Historial de esta sesión</h2>
@@ -240,6 +249,7 @@ function render(s) {
   if (finished && lastState === "running") { loadHistory(); }
   lastState = s.state;
   currentJob = s.job || 0;
+  setCancel(false);
   renderItems(items, s.state === "running");
   if (s.state === "running") {
     show("running", s.playlist
@@ -248,6 +258,13 @@ function render(s) {
     submit.disabled = true;
     setRetry(false);
     if (!s.playlist) { bar(s.progress || 0); } else { bar(null); }
+  } else if (s.state === "queued") {
+    show("running", s.position
+      ? "En cola: posición " + s.position + " de " + s.queue_length
+        + ". Tu descarga empezará cuando haya un hueco libre."
+      : "Esperando turno…");
+    submit.disabled = true; setRetry(false); bar(null);
+    setCancel(!items.length);  // los reintentos de un video de la lista no se cancelan
   } else if (s.state === "done") {
     show("done", s.playlist ? s.message : "Descarga completada: " + s.file);
     submit.disabled = false; stop(); bar(null); setRetry(false);
@@ -257,13 +274,25 @@ function render(s) {
     submit.disabled = false; stop(); bar(null);
     // sin lista de videos (video suelto o lista que no se pudo leer) se reintenta todo
     setRetry(!items.length && !!lastBody);
-  } else { submit.disabled = false; }
+  } else {
+    submit.disabled = false; stop(); bar(null); setRetry(false);
+    box.style.display = "none";  // reposo (p. ej. tras salir de la cola)
+  }
 }
 
 function bar(value) {
   const p = document.getElementById("bar");
   p.style.display = value === null ? "none" : "block";
   if (value !== null) { p.value = value; }
+}
+
+function setCancel(visible) {
+  document.getElementById("cancel-queued").style.display = visible ? "inline-block" : "none";
+}
+
+async function cancelQueued() {
+  try { await fetch("/api/downloads/cancel", { method: "POST" }); } catch (e) { /* se verá en el sondeo */ }
+  poll();
 }
 
 function setRetry(visible) {
@@ -273,8 +302,11 @@ function setRetry(visible) {
 function stop() { if (timer) { clearInterval(timer); timer = null; } }
 
 async function poll() {
-  try { render(await (await fetch("/api/status")).json()); }
-  catch (e) { show("error", "No se pudo consultar el estado del servidor."); stop(); }
+  try {
+    const resp = await fetch("/api/status");
+    if (resp.status === 429) { show("running", (await resp.json()).detail); return; }
+    render(await resp.json());
+  } catch (e) { show("error", "No se pudo consultar el estado del servidor."); stop(); }
 }
 
 function start() { if (!timer) { timer = setInterval(poll, 2000); } }
@@ -307,6 +339,7 @@ async function send(body) {
 }
 
 document.getElementById("retry-all").addEventListener("click", retryAll);
+document.getElementById("cancel-queued").addEventListener("click", cancelQueued);
 
 const HIST_LABELS = { done: "Completada", error: "Con error" };
 
@@ -345,7 +378,7 @@ poll().then(() => { if (submit.disabled) start(); });
 
 
 class DownloadRequest(BaseModel):
-    url: str = ""
+    url: str = Field("", max_length=2048)
     mode: Literal["video", "audio"] = "video"
     playlist: bool = False
 
@@ -355,7 +388,9 @@ class DownloadState:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.state: Literal["idle", "running", "done", "error"] = "idle"
+        self.state: Literal["idle", "queued", "running", "done", "error"] = "idle"
+        self.ticket: Ticket | None = None  # puesto en la cola de espera (privado)
+        self.new_job = False  # True si el puesto es de una descarga nueva (se puede cancelar)
         self.message: str | None = None
         self.file: str | None = None
         self.progress: int | None = None
@@ -387,9 +422,30 @@ class DownloadState:
         with self.lock:
             return [dict(h, items=[dict(i) for i in h["items"]]) for h in reversed(self.history)]
 
-    def is_running(self) -> bool:
+    def is_busy(self) -> bool:
+        """Hay una descarga esperando turno o en curso."""
         with self.lock:
-            return self.state == "running"
+            return self.state in ("queued", "running")
+
+    def mark_running(self) -> None:
+        with self.lock:
+            if self.state == "queued":
+                self.state = "running"
+
+    def cancel_queued(self) -> Ticket | None:
+        """Cancela una descarga nueva que aún espera turno. Devuelve su ticket, o None."""
+        with self.lock:
+            if self.state == "queued" and self.new_job and self.ticket is not None:
+                return self.ticket
+            return None
+
+    def abort_queued(self) -> Path | None:
+        """Deja la sesión en reposo tras cancelar. Devuelve el directorio a borrar."""
+        with self.lock:
+            root = self.root
+            self.state, self.message, self.progress = "idle", None, None
+            self.items, self.ticket, self.root, self.path = [], None, None, None
+            return root
 
     def _record(self) -> None:
         """Anota (o actualiza) la descarga actual en el historial. Requiere el lock."""
@@ -413,14 +469,15 @@ class DownloadState:
             del self.history[:-MAX_HISTORY]
 
     def try_start(
-        self, playlist: bool = False, mode: str = "video", url: str = ""
+        self, playlist: bool = False, mode: str = "video", url: str = "", ticket: Ticket | None = None
     ) -> tuple[bool, Path | None]:
-        """Reserva la descarga. Devuelve (ok, directorio anterior sin recoger)."""
+        """Reserva la descarga (queda en cola). Devuelve (ok, directorio anterior sin recoger)."""
         with self.lock:
-            if self.state == "running":
+            if self.state in ("queued", "running"):
                 return False, None
             stale = self.root
-            self.state, self.message, self.file, self.progress = "running", None, None, 0
+            self.state, self.message, self.file, self.progress = "queued", None, None, 0
+            self.ticket, self.new_job = ticket, True
             self.playlist, self.items, self.mode, self.url = playlist, [], mode, url
             self.job += 1
             self.path, self.item_paths, self.item_urls, self.root = None, {}, [], None
@@ -435,17 +492,24 @@ class DownloadState:
             else:
                 self.items[i]["progress"] = max(self.items[i]["progress"], value)
 
-    def try_retry(self, i: int) -> tuple[str, str | None, str, Path | None]:
-        """Reserva el reintento de un video con error de la lista.
+    def try_retry(
+        self, i: int, ticket: Ticket | None = None
+    ) -> tuple[str, str | None, str, Path | None]:
+        """Reserva el reintento de un video con error de la lista (queda en cola).
 
         Devuelve (resultado, url, modo, raíz); resultado: "ok", "missing" o "busy".
         """
         with self.lock:
             if not self.playlist or not 0 <= i < len(self.items):
                 return "missing", None, self.mode, None
-            if self.state == "running" or self.items[i]["state"] != "error" or self.root is None:
+            if (
+                self.state in ("queued", "running")
+                or self.items[i]["state"] != "error"
+                or self.root is None
+            ):
                 return "busy", None, self.mode, None
-            self.state, self.message = "running", None
+            self.state, self.message = "queued", None
+            self.ticket, self.new_job = ticket, False
             self.items[i].update(state="pending", message=None, progress=0)
             return "ok", self.item_urls[i], self.mode, self.root
 
@@ -594,7 +658,7 @@ class Sessions:
                 if len(self._by_id) <= MAX_SESSIONS:
                     break
                 candidate = self._by_id[old]
-                if old != sid and not candidate.is_running():
+                if old != sid and not candidate.is_busy():
                     del self._by_id[old]
                     if candidate.root is not None:
                         evicted.append(candidate.root)
@@ -602,20 +666,76 @@ class Sessions:
             shutil.rmtree(root, ignore_errors=True)
         return sid, state
 
-    def running(self) -> int:
-        with self.lock:
-            states = list(self._by_id.values())
-        return sum(s.is_running() for s in states)
+
+def client_ip(request: Request) -> str:
+    """IP del cliente. Tras un proxy de confianza (TRUST_FORWARDED_FOR=1) se usa la última
+    entrada de X-Forwarded-For, la que añadió el propio proxy; las anteriores las controla
+    el cliente y se ignoran."""
+    if os.environ.get("TRUST_FORWARDED_FOR") == "1":
+        last = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+        if last:
+            return last
+    return request.client.host if request.client else "desconocido"
+
+
+def _worker(state: DownloadState, scheduler: Scheduler, ticket: Ticket, done, fn, *args) -> None:
+    """Espera el turno en la cola, ejecuta la descarga y libera el hueco y el cupo de la IP."""
+    try:
+        if not scheduler.wait_turn(ticket):
+            root = state.abort_queued()
+            if root is not None:
+                shutil.rmtree(root, ignore_errors=True)
+            return
+        try:
+            state.mark_running()
+            fn(*args)
+        finally:
+            scheduler.release()
+    finally:
+        done()
+
+
+def _too_many(detail: str, wait: float, status_code: int = 429) -> JSONResponse:
+    seconds = max(1, math.ceil(wait))
+    return JSONResponse(
+        {"detail": f"{detail} Inténtalo de nuevo en {seconds} s."},
+        status_code=status_code,
+        headers={"Retry-After": str(seconds)},
+    )
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Silent Download", docs_url=None, redoc_url=None, openapi_url=None)
     sessions = Sessions()
-    start_lock = threading.Lock()  # hace atómico "comprobar el tope global + reservar"
+    scheduler = Scheduler(MAX_CONCURRENT)
+    limiter = SlidingWindowLimiter()
+    start_lock = threading.Lock()  # hace atómico "comprobar cupos + reservar + encolar"
+    ip_jobs: dict[str, int] = {}  # descargas en cola o en curso por IP (todas sus sesiones)
+
+    def release_ip(ip: str) -> None:
+        with start_lock:
+            ip_jobs[ip] = ip_jobs.get(ip, 1) - 1
+            if ip_jobs[ip] <= 0:
+                del ip_jobs[ip]
 
     @app.middleware("http")
     async def session_middleware(request: Request, call_next):
-        if request.url.path in NO_SESSION_PATHS:
+        path = request.url.path
+        if path == "/health":
+            return await call_next(request)
+        try:
+            too_big = int(request.headers.get("content-length", "0")) > MAX_BODY_BYTES
+        except ValueError:
+            too_big = True
+        if too_big:
+            return JSONResponse({"detail": "La petición es demasiado grande."}, status_code=413)
+        ip = client_ip(request)
+        wait = limiter.hit("api:" + ip, API_RATE_MAX, RATE_WINDOW)
+        if not wait and request.method == "POST":
+            wait = limiter.hit("post:" + ip, POST_RATE_MAX, RATE_WINDOW)
+        if wait:
+            return _too_many("Demasiadas peticiones.", wait)
+        if path in NO_SESSION_PATHS:
             return await call_next(request)
         sid, request.state.dl = sessions.get(request.cookies.get(SESSION_COOKIE))
         response = await call_next(request)
@@ -636,7 +756,12 @@ def create_app() -> FastAPI:
 
     @app.get("/api/status")
     def status(request: Request) -> dict:
-        return request.state.dl.snapshot()
+        state: DownloadState = request.state.dl
+        data = state.snapshot()
+        if data["state"] == "queued" and state.ticket is not None:
+            data["position"] = scheduler.position(state.ticket)
+            data["queue_length"] = scheduler.waiting()
+        return data
 
     @app.get("/api/history")
     def history(request: Request) -> list[dict]:
@@ -652,18 +777,22 @@ def create_app() -> FastAPI:
             url = validate_playlist_url(raw_url) if req.playlist else validate_url(raw_url)
         except SilentDownloadError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=422)
+        ip = client_ip(request)
+        ticket = Ticket()
         with start_lock:
-            if state.is_running():
+            if state.is_busy():
                 return JSONResponse(
-                    {"detail": "Hay una descarga en curso, inténtalo de nuevo al terminar."},
+                    {"detail": "Hay una descarga en curso o en cola, inténtalo de nuevo al terminar."},
                     status_code=409,
                 )
-            if sessions.running() >= MAX_CONCURRENT:
-                return JSONResponse(
-                    {"detail": "El servidor está ocupado con otras descargas, inténtalo en unos minutos."},
-                    status_code=409,
-                )
-            started, stale = state.try_start(req.playlist, req.mode, raw_url)
+            if ip_jobs.get(ip, 0) >= MAX_JOBS_PER_IP:
+                return _too_many("Ya tienes demasiadas descargas activas desde tu conexión.", 30)
+            if scheduler.waiting() >= MAX_QUEUE:
+                return _too_many("La cola de espera está llena.", 30, status_code=503)
+            started, stale = state.try_start(req.playlist, req.mode, raw_url, ticket)
+            if started:
+                scheduler.enqueue(ticket)
+                ip_jobs[ip] = ip_jobs.get(ip, 0) + 1
         if not started:  # no debería ocurrir: solo esta sesión puede iniciar la suya
             return JSONResponse({"detail": "Hay una descarga en curso."}, status_code=409)
         if stale is not None:  # archivos anteriores que nadie recogió
@@ -671,13 +800,37 @@ def create_app() -> FastAPI:
         dest = Path(tempfile.mkdtemp(prefix="silent-download-"))
         state.set_root(dest)
         target = _run_playlist if req.playlist else _run
-        threading.Thread(target=target, args=(state, url, req.mode, dest), daemon=True).start()
-        return JSONResponse({"state": "running"}, status_code=202)
+        threading.Thread(
+            target=_worker,
+            args=(state, scheduler, ticket, lambda: release_ip(ip), target, state, url, req.mode, dest),
+            daemon=True,
+        ).start()
+        return JSONResponse({"state": "queued"}, status_code=202)
+
+    @app.post("/api/downloads/cancel", status_code=202)
+    def cancel_download(request: Request) -> JSONResponse:
+        ticket = request.state.dl.cancel_queued()
+        if ticket is None:
+            return JSONResponse(
+                {"detail": "Solo se puede cancelar una descarga que sigue en la cola."}, status_code=409
+            )
+        scheduler.cancel(ticket)
+        return JSONResponse({"state": "cancelling"}, status_code=202)
 
     @app.post("/api/downloads/{index}/retry", status_code=202)
     def retry_item(index: int, request: Request) -> JSONResponse:
         state: DownloadState = request.state.dl
-        result, url, mode, root = state.try_retry(index)
+        ip = client_ip(request)
+        ticket = Ticket()
+        with start_lock:
+            if ip_jobs.get(ip, 0) >= MAX_JOBS_PER_IP:
+                return _too_many("Ya tienes demasiadas descargas activas desde tu conexión.", 30)
+            if scheduler.waiting() >= MAX_QUEUE:
+                return _too_many("La cola de espera está llena.", 30, status_code=503)
+            result, url, mode, root = state.try_retry(index, ticket)
+            if result == "ok":
+                scheduler.enqueue(ticket)
+                ip_jobs[ip] = ip_jobs.get(ip, 0) + 1
         if result == "missing":
             return JSONResponse({"detail": "Ese video no existe en la lista."}, status_code=404)
         if result == "busy" or url is None or root is None:
@@ -685,8 +838,12 @@ def create_app() -> FastAPI:
                 {"detail": "No se puede reintentar ahora: hay una descarga en curso o el video no falló."},
                 status_code=409,
             )
-        threading.Thread(target=_retry_item, args=(state, index, url, mode, root), daemon=True).start()
-        return JSONResponse({"state": "running"}, status_code=202)
+        threading.Thread(
+            target=_worker,
+            args=(state, scheduler, ticket, lambda: release_ip(ip), _retry_item, state, index, url, mode, root),
+            daemon=True,
+        ).start()
+        return JSONResponse({"state": "queued"}, status_code=202)
 
     @app.get("/api/file")
     def get_file(request: Request):

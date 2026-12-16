@@ -73,7 +73,7 @@ def test_download_ok_returns_file_name_without_server_path(client, monkeypatch, 
     monkeypatch.setattr(web.downloader, "download", fake_download)
     resp = client.post("/api/downloads", json={"url": URL, "mode": "audio"})
     assert resp.status_code == 202
-    assert resp.json()["state"] == "running"
+    assert resp.json()["state"] == "queued"
     data = wait_for(client, {"done", "error"})
     assert data["state"] == "done"
     assert data["file"] == "video [abc123].mp3"

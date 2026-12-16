@@ -19,6 +19,9 @@ ENV SILENT_DOWNLOAD_DIR=/downloads
 
 # Interfaz web (sin autenticación propia: protégela en Coolify o con un proxy)
 ENV PORT=8000
+# Coolify pone un proxy delante: los límites por IP usan la IP que añade ese proxy en X-Forwarded-For.
+# Quita esta variable si publicas el contenedor sin proxy (el encabezado sería falsificable).
+ENV TRUST_FORWARDED_FOR=1
 EXPOSE 8000
 
 USER app
