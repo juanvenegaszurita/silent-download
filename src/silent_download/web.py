@@ -50,6 +50,7 @@ PAGE = """<!doctype html>
   #items { list-style: none; padding: 0; margin: 1rem 0 0; }
   #items li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid #eee; }
   #items .t { flex: 1; overflow-wrap: anywhere; }
+  #items progress { width: 6rem; } #items .retry { margin: 0; padding: .15rem .6rem; }
   .st-pending { color: #666; } .st-running { color: #7a5c00; } .st-done { color: #1d7a2f; } .st-error { color: #b00020; }
 </style>
 </head>
@@ -67,6 +68,8 @@ PAGE = """<!doctype html>
   <button type="submit" id="submit">Descargar</button>
 </form>
 <div id="status" role="status" aria-live="polite"></div>
+<progress id="bar" max="100" value="0" style="display:none;width:100%;margin-top:.5rem"></progress>
+<button type="button" id="retry-all" style="display:none">Reintentar</button>
 <ul id="items"></ul>
 <p class="legal">Usa la herramienta solo con contenido propio o que tengas derecho a descargar,
 y respeta los términos de servicio de YouTube. Los archivos se descargan en tu equipo.</p>
@@ -77,6 +80,7 @@ const submit = document.getElementById("submit");
 const LABELS = { pending: "En espera", running: "Descargando…", done: "Listo", error: "Error" };
 const saved = new Set();
 let timer = null;
+let lastBody = null;
 
 function show(kind, text) {
   box.className = kind;
@@ -93,7 +97,25 @@ function save(href) {
   a.remove();
 }
 
-function renderItems(items) {
+async function retryItem(i) {
+  try {
+    const resp = await fetch("/api/downloads/" + i + "/retry", { method: "POST" });
+    if (resp.status === 202) {
+      saved.delete(i); submit.disabled = true;
+      show("running", "Reintentando el video " + (i + 1) + "…");
+      start(); poll(); return;
+    }
+    const data = await resp.json();
+    show("error", typeof data.detail === "string" ? data.detail : "No se pudo reintentar.");
+  } catch (e) { show("error", "No se pudo contactar con el servidor."); }
+}
+
+async function retryAll() {
+  if (!lastBody) { return; }
+  await send(lastBody);
+}
+
+function renderItems(items, busy) {
   const ul = document.getElementById("items");
   ul.replaceChildren();
   items.forEach((it, i) => {
@@ -103,8 +125,21 @@ function renderItems(items) {
     t.textContent = (i + 1) + ". " + it.title;
     const st = document.createElement("span");
     st.className = "st-" + it.state;
-    st.textContent = it.state === "error" && it.message ? "Error: " + it.message : LABELS[it.state];
+    st.textContent = it.state === "error" && it.message ? "Error: " + it.message
+      : it.state === "running" ? LABELS.running + " " + it.progress + "%" : LABELS[it.state];
     li.append(t, st);
+    if (it.state === "running") {
+      const bar = document.createElement("progress");
+      bar.max = 100; bar.value = it.progress;
+      li.append(bar);
+    }
+    if (it.state === "error") {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = "Reintentar"; b.className = "retry";
+      b.disabled = busy;
+      b.addEventListener("click", () => retryItem(i));
+      li.append(b);
+    }
     if (it.state === "done") {
       const a = document.createElement("a");
       a.href = "/api/file/" + i;
@@ -119,18 +154,34 @@ function renderItems(items) {
 
 function render(s) {
   const items = s.items || [];
-  renderItems(items);
+  renderItems(items, s.state === "running");
   if (s.state === "running") {
-    show("running", s.playlist && !items.length
-      ? "Leyendo la lista de reproducción…"
-      : "Descargando… esto puede tardar unos minutos.");
+    show("running", s.playlist
+      ? (items.length ? "Descargando la lista…" : "Leyendo la lista de reproducción…")
+      : "Descargando… " + (s.progress || 0) + "%");
     submit.disabled = true;
+    setRetry(false);
+    if (!s.playlist) { bar(s.progress || 0); } else { bar(null); }
   } else if (s.state === "done") {
     show("done", s.playlist ? s.message : "Descarga completada: " + s.file);
-    submit.disabled = false; stop();
+    submit.disabled = false; stop(); bar(null); setRetry(false);
     if (!s.playlist && s.file) { save("/api/file"); }
-  } else if (s.state === "error") { show("error", s.message); submit.disabled = false; stop(); }
-  else { submit.disabled = false; }
+  } else if (s.state === "error") {
+    show("error", s.message);
+    submit.disabled = false; stop(); bar(null);
+    // sin lista de videos (video suelto o lista que no se pudo leer) se reintenta todo
+    setRetry(!items.length && !!lastBody);
+  } else { submit.disabled = false; }
+}
+
+function bar(value) {
+  const p = document.getElementById("bar");
+  p.style.display = value === null ? "none" : "block";
+  if (value !== null) { p.value = value; }
+}
+
+function setRetry(visible) {
+  document.getElementById("retry-all").style.display = visible ? "inline-block" : "none";
 }
 
 function stop() { if (timer) { clearInterval(timer); timer = null; } }
@@ -142,13 +193,18 @@ async function poll() {
 
 function start() { if (!timer) { timer = setInterval(poll, 2000); } }
 
-form.addEventListener("submit", async (ev) => {
+form.addEventListener("submit", (ev) => {
   ev.preventDefault();
-  const body = {
+  send({
     url: document.getElementById("url").value,
     mode: document.getElementById("mode").value,
     playlist: document.getElementById("playlist").checked,
-  };
+  });
+});
+
+async function send(body) {
+  lastBody = body;
+  setRetry(false);
   try {
     const resp = await fetch("/api/downloads", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -162,7 +218,9 @@ form.addEventListener("submit", async (ev) => {
     show("error", typeof data.detail === "string" ? data.detail : "Datos no válidos. Revisa el formulario.");
     if (resp.status === 409) { start(); }
   } catch (e) { show("error", "No se pudo contactar con el servidor."); }
-});
+}
+
+document.getElementById("retry-all").addEventListener("click", retryAll);
 
 poll().then(() => { if (submit.disabled) start(); });
 </script>
@@ -185,11 +243,14 @@ class DownloadState:
         self.state: Literal["idle", "running", "done", "error"] = "idle"
         self.message: str | None = None
         self.file: str | None = None
+        self.progress: int | None = None
         self.playlist = False
         self.items: list[dict] = []
         # privado: nunca se expone al cliente
         self.path: Path | None = None
         self.item_paths: dict[int, Path] = {}
+        self.item_urls: list[str] = []
+        self.mode = "video"
         self.root: Path | None = None
 
     def snapshot(self) -> dict:
@@ -198,20 +259,44 @@ class DownloadState:
                 "state": self.state,
                 "message": self.message,
                 "file": self.file,
+                "progress": self.progress,
                 "playlist": self.playlist,
                 "items": [dict(it) for it in self.items],
             }
 
-    def try_start(self, playlist: bool = False) -> tuple[bool, Path | None]:
+    def try_start(self, playlist: bool = False, mode: str = "video") -> tuple[bool, Path | None]:
         """Reserva la descarga. Devuelve (ok, directorio anterior sin recoger)."""
         with self.lock:
             if self.state == "running":
                 return False, None
             stale = self.root
-            self.state, self.message, self.file = "running", None, None
-            self.playlist, self.items = playlist, []
-            self.path, self.item_paths, self.root = None, {}, None
+            self.state, self.message, self.file, self.progress = "running", None, None, 0
+            self.playlist, self.items, self.mode = playlist, [], mode
+            self.path, self.item_paths, self.item_urls, self.root = None, {}, [], None
             return True, stale
+
+    def set_progress(self, pct: float, i: int | None = None) -> None:
+        """Avance de un video (i) o del video suelto (None). Nunca retrocede."""
+        with self.lock:
+            value = int(pct)
+            if i is None:
+                self.progress = max(self.progress or 0, value)
+            else:
+                self.items[i]["progress"] = max(self.items[i]["progress"], value)
+
+    def try_retry(self, i: int) -> tuple[str, str | None, str, Path | None]:
+        """Reserva el reintento de un video con error de la lista.
+
+        Devuelve (resultado, url, modo, raíz); resultado: "ok", "missing" o "busy".
+        """
+        with self.lock:
+            if not self.playlist or not 0 <= i < len(self.items):
+                return "missing", None, self.mode, None
+            if self.state == "running" or self.items[i]["state"] != "error" or self.root is None:
+                return "busy", None, self.mode, None
+            self.state, self.message = "running", None
+            self.items[i].update(state="pending", message=None, progress=0)
+            return "ok", self.item_urls[i], self.mode, self.root
 
     def set_root(self, root: Path) -> None:
         with self.lock:
@@ -226,8 +311,8 @@ class DownloadState:
     ) -> None:
         with self.lock:
             self.state, self.message, self.file, self.path = state, message, file, path  # type: ignore[assignment]
-            if state == "error":
-                self.root = None  # quien llama ya borró el directorio
+            if state == "done" and not self.playlist:
+                self.progress = 100
 
     def take_file(self) -> Path | None:
         """Entrega la ruta del video suelto una sola vez y vuelve a reposo."""
@@ -238,17 +323,30 @@ class DownloadState:
                 self.root = None
             return path
 
-    def set_items(self, titles: list[str]) -> None:
+    def set_items(self, entries: list[downloader.PlaylistEntry]) -> None:
         with self.lock:
-            self.items = [{"title": t, "state": "pending", "message": None} for t in titles]
+            self.items = [
+                {"title": e.title, "state": "pending", "message": None, "progress": 0}
+                for e in entries
+            ]
+            self.item_urls = [e.url for e in entries]
 
     def update_item(
         self, i: int, state: str, message: str | None = None, path: Path | None = None
     ) -> None:
         with self.lock:
-            self.items[i]["state"], self.items[i]["message"] = state, message
+            item = self.items[i]
+            item["state"], item["message"] = state, message
+            if state == "running":
+                item["progress"] = 0
+            elif state == "done":
+                item["progress"] = 100
             if path is not None:
                 self.item_paths[i] = path
+
+    def summary(self) -> tuple[int, int]:
+        with self.lock:
+            return sum(it["state"] == "done" for it in self.items), len(self.items)
 
     def item_file(self, i: int) -> Path | None:
         with self.lock:
@@ -257,7 +355,9 @@ class DownloadState:
 
 def _run(state: DownloadState, url: str, mode: str, dest: Path) -> None:
     try:
-        result = Path(downloader.download(url, mode, dest))  # type: ignore[arg-type]
+        result = Path(
+            downloader.download(url, mode, dest, on_progress=state.set_progress)  # type: ignore[arg-type]
+        )
     except SilentDownloadError as exc:
         shutil.rmtree(dest, ignore_errors=True)
         state.finish("error", message=str(exc))
@@ -270,25 +370,11 @@ def _run(state: DownloadState, url: str, mode: str, dest: Path) -> None:
 
 
 def _run_playlist(state: DownloadState, url: str, mode: str, root: Path) -> None:
-    ok = total = 0
     try:
         entries = downloader.list_playlist(url, MAX_PLAYLIST)
-        total = len(entries)
-        state.set_items([e.title for e in entries])
+        state.set_items(entries)
         for i, entry in enumerate(entries):
-            state.update_item(i, "running")
-            dest = root / str(i)
-            dest.mkdir()
-            try:
-                result = Path(downloader.download(entry.url, mode, dest))  # type: ignore[arg-type]
-            except SilentDownloadError as exc:
-                state.update_item(i, "error", message=str(exc))
-            except Exception:  # noqa: BLE001 - nunca exponer trazas al cliente
-                log.exception("Fallo inesperado en el video %s", entry.id)
-                state.update_item(i, "error", message=GENERIC_ERROR)
-            else:
-                ok += 1
-                state.update_item(i, "done", path=result)
+            _download_item(state, i, entry.url, mode, root)
     except SilentDownloadError as exc:
         shutil.rmtree(root, ignore_errors=True)
         state.finish("error", message=str(exc))
@@ -298,11 +384,43 @@ def _run_playlist(state: DownloadState, url: str, mode: str, root: Path) -> None
         shutil.rmtree(root, ignore_errors=True)
         state.finish("error", message=GENERIC_ERROR)
         return
+    _finish_playlist(state)
+
+
+def _download_item(state: DownloadState, i: int, url: str, mode: str, root: Path) -> None:
+    """Descarga un video de la lista y anota su resultado; nunca lanza."""
+    state.update_item(i, "running")
+    dest = root / str(i)
+    shutil.rmtree(dest, ignore_errors=True)  # restos de un intento anterior
+    dest.mkdir()
+    try:
+        result = Path(
+            downloader.download(
+                url, mode, dest, on_progress=lambda pct: state.set_progress(pct, i)  # type: ignore[arg-type]
+            )
+        )
+    except SilentDownloadError as exc:
+        state.update_item(i, "error", message=str(exc))
+    except Exception:  # noqa: BLE001 - nunca exponer trazas al cliente
+        log.exception("Fallo inesperado en el video %d de la lista", i)
+        state.update_item(i, "error", message=GENERIC_ERROR)
+    else:
+        state.update_item(i, "done", path=result)
+
+
+def _finish_playlist(state: DownloadState) -> None:
+    ok, total = state.summary()
     if ok == 0:
-        shutil.rmtree(root, ignore_errors=True)
         state.finish("error", message="No se pudo descargar ningún video de la lista.")
     else:
         state.finish("done", message=f"Lista completada: {ok} de {total} videos descargados.")
+
+
+def _retry_item(state: DownloadState, i: int, url: str, mode: str, root: Path) -> None:
+    try:
+        _download_item(state, i, url, mode, root)
+    finally:
+        _finish_playlist(state)
 
 
 def create_app() -> FastAPI:
@@ -330,7 +448,7 @@ def create_app() -> FastAPI:
             url = validate_playlist_url(raw_url) if req.playlist else validate_url(raw_url)
         except SilentDownloadError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=422)
-        started, stale = state.try_start(req.playlist)
+        started, stale = state.try_start(req.playlist, req.mode)
         if not started:
             return JSONResponse(
                 {"detail": "Hay una descarga en curso, inténtalo de nuevo al terminar."},
@@ -342,6 +460,19 @@ def create_app() -> FastAPI:
         state.set_root(dest)
         target = _run_playlist if req.playlist else _run
         threading.Thread(target=target, args=(state, url, req.mode, dest), daemon=True).start()
+        return JSONResponse({"state": "running"}, status_code=202)
+
+    @app.post("/api/downloads/{index}/retry", status_code=202)
+    def retry_item(index: int) -> JSONResponse:
+        result, url, mode, root = state.try_retry(index)
+        if result == "missing":
+            return JSONResponse({"detail": "Ese video no existe en la lista."}, status_code=404)
+        if result == "busy" or url is None or root is None:
+            return JSONResponse(
+                {"detail": "No se puede reintentar ahora: hay una descarga en curso o el video no falló."},
+                status_code=409,
+            )
+        threading.Thread(target=_retry_item, args=(state, index, url, mode, root), daemon=True).start()
         return JSONResponse({"state": "running"}, status_code=202)
 
     @app.get("/api/file")

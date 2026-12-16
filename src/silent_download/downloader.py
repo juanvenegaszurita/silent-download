@@ -1,4 +1,5 @@
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -35,13 +36,49 @@ def build_options(mode: Mode, dest: Path) -> dict:
     return opts
 
 
-def download(url: str, mode: Mode, dest: Path) -> Path:
-    """Descarga `url` en `dest` y devuelve la ruta del archivo final."""
+def progress_hook(mode: Mode, on_progress: Callable[[float], None]) -> Callable[[dict], None]:
+    """Convierte los eventos de yt-dlp en un porcentaje global (0-99).
+
+    El video baja como dos flujos (imagen y audio) y el audio como uno; el avance de
+    cada flujo se suma al total. Nunca llega a 100: eso lo marca quien llama al terminar.
+    """
+    expected = 2 if mode == "video" else 1
+    seen: list[str] = []
+
+    def hook(d: dict) -> None:
+        if d.get("status") not in ("downloading", "finished"):
+            return
+        name = d.get("filename") or ""
+        if name not in seen:
+            seen.append(name)
+        index = min(seen.index(name), expected - 1)
+        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+        if d["status"] == "finished":
+            fraction = 1.0
+        else:
+            fraction = (d.get("downloaded_bytes") or 0) / total if total else 0.0
+        on_progress(min((index + min(fraction, 1.0)) / expected * 100, 99.0))
+
+    return hook
+
+
+def download(
+    url: str,
+    mode: Mode,
+    dest: Path,
+    on_progress: Callable[[float], None] | None = None,
+) -> Path:
+    """Descarga `url` en `dest` y devuelve la ruta del archivo final.
+
+    `on_progress` recibe el porcentaje global (0-99) mientras se descarga.
+    """
     if shutil.which("ffmpeg") is None:
         raise MissingDependencyError(
             "ffmpeg no está instalado o no está en el PATH (necesario para video y audio)."
         )
     opts = build_options(mode, dest)
+    if on_progress is not None:
+        opts["progress_hooks"] = [progress_hook(mode, on_progress)]
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)

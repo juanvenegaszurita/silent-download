@@ -31,7 +31,7 @@ def fake_entries(n=3):
     return [downloader.PlaylistEntry(f"id{i:09d}", f"Video {i}") for i in range(n)]
 
 
-def real_file(url, mode, dest):
+def real_file(url, mode, dest, on_progress=None):
     f = dest / "v.mp3"
     f.write_bytes(b"x" + url.encode())
     return f
@@ -70,7 +70,7 @@ def test_playlist_item_files_downloadable_repeatedly(client, monkeypatch):
 
 
 def test_playlist_item_error_does_not_stop_others(client, monkeypatch):
-    def flaky(url, mode, dest):
+    def flaky(url, mode, dest, on_progress=None):
         if url.endswith("id000000001"):
             raise DownloadError("video privado")
         return real_file(url, mode, dest)
@@ -84,7 +84,7 @@ def test_playlist_item_error_does_not_stop_others(client, monkeypatch):
 
 
 def test_playlist_all_failed_is_error(client, monkeypatch):
-    def boom(url, mode, dest):
+    def boom(url, mode, dest, on_progress=None):
         raise DownloadError("x")
 
     start(client, monkeypatch, download=boom, n=2)
@@ -105,7 +105,7 @@ def test_playlist_listing_error_is_reported(client, monkeypatch):
 def test_playlist_progress_visible_while_running(client, monkeypatch):
     release = threading.Event()
 
-    def slow(url, mode, dest):
+    def slow(url, mode, dest, on_progress=None):
         release.wait(3)
         return real_file(url, mode, dest)
 

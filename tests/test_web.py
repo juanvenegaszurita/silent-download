@@ -33,7 +33,7 @@ def wait_for(client, states, timeout=3.0):
     raise AssertionError("estado final no alcanzado: " + str(data))
 
 
-def fake_download(url, mode, dest):
+def fake_download(url, mode, dest, on_progress=None):
     ext = "mp3" if mode == "audio" else "mp4"
     return dest / ("video [abc123]." + ext)
 
@@ -41,7 +41,7 @@ def fake_download(url, mode, dest):
 def spy_dest(monkeypatch):
     seen = {}
 
-    def spy(url, mode, dest):
+    def spy(url, mode, dest, on_progress=None):
         seen["dest"] = dest
         seen["mode"] = mode
         return dest / "v.mp4"
@@ -65,7 +65,7 @@ def test_health(client):
 
 def test_initial_status_idle(client):
     assert client.get("/api/status").json() == {
-        "state": "idle", "message": None, "file": None, "playlist": False, "items": [],
+        "state": "idle", "message": None, "file": None, "progress": None, "playlist": False, "items": [],
     }
 
 
@@ -90,7 +90,7 @@ def test_video_is_default_mode(client, monkeypatch):
 def test_second_request_while_running_is_409(client, monkeypatch):
     release = threading.Event()
 
-    def slow(url, mode, dest):
+    def slow(url, mode, dest, on_progress=None):
         release.wait(3)
         return dest / "v.mp4"
 
@@ -104,7 +104,7 @@ def test_second_request_while_running_is_409(client, monkeypatch):
 
 
 def test_file_is_served_once_to_browser_and_removed(client, monkeypatch, tmp_path):
-    def real_file(url, mode, dest):
+    def real_file(url, mode, dest, on_progress=None):
         f = dest / "video [abc123].mp3"
         f.write_bytes(b"datos")
         return f
@@ -124,7 +124,7 @@ def test_file_is_served_once_to_browser_and_removed(client, monkeypatch, tmp_pat
 def test_file_removed_from_server_after_delivery(client, monkeypatch):
     seen = spy_dest(monkeypatch)
 
-    def real_file(url, mode, dest):
+    def real_file(url, mode, dest, on_progress=None):
         seen["dest"] = dest
         f = dest / "v.mp4"
         f.write_bytes(b"x")
@@ -162,7 +162,7 @@ def test_missing_url_field_is_422(client):
 
 def test_non_youtube_url_is_422(client, monkeypatch):
     called = []
-    monkeypatch.setattr(web.downloader, "download", lambda *a: called.append(a))
+    monkeypatch.setattr(web.downloader, "download", lambda *a, **k: called.append(a))
     resp = client.post("/api/downloads", json={"url": "https://example.com/x"})
     assert resp.status_code == 422
     assert "YouTube" in resp.json()["detail"]
@@ -175,7 +175,7 @@ def test_invalid_mode_is_422(client):
 
 
 def test_download_error_shows_clear_message(client, monkeypatch):
-    def boom(url, mode, dest):
+    def boom(url, mode, dest, on_progress=None):
         raise DownloadError("No se pudo descargar: video no disponible")
 
     monkeypatch.setattr(web.downloader, "download", boom)
@@ -186,7 +186,7 @@ def test_download_error_shows_clear_message(client, monkeypatch):
 
 
 def test_unexpected_exception_gives_generic_message_without_trace(client, monkeypatch):
-    def boom(url, mode, dest):
+    def boom(url, mode, dest, on_progress=None):
         raise RuntimeError("secreto interno /srv/x")
 
     monkeypatch.setattr(web.downloader, "download", boom)
@@ -197,7 +197,7 @@ def test_unexpected_exception_gives_generic_message_without_trace(client, monkey
 
 
 def test_can_retry_after_error(client, monkeypatch):
-    def boom(url, mode, dest):
+    def boom(url, mode, dest, on_progress=None):
         raise DownloadError("fallo")
 
     monkeypatch.setattr(web.downloader, "download", boom)
