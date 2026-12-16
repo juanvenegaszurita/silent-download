@@ -42,7 +42,7 @@ description: "Task list for despliegue en contenedor para Coolify"
 
 **Independent Test**: escenario 5 de `quickstart.md`.
 
-- [ ] T007 [US2] En `Dockerfile`, crear `/downloads` con propietario `app` antes de `USER app` y definir `ENV SILENT_DOWNLOAD_DIR=/downloads` (FR-004, FR-005; data-model.md: Carpeta de descargas). No declarar `VOLUME`
+- [X] T007 [US2] En `Dockerfile`, crear `/downloads` con propietario `app` antes de `USER app` y definir `ENV SILENT_DOWNLOAD_DIR=/downloads` (FR-004, FR-005; data-model.md: Carpeta de descargas). No declarar `VOLUME`
 - [ ] T008 [US2] Validar el escenario 5 de `specs/001-dockerfile-coolify-deploy/quickstart.md`: un archivo en `/downloads` sobrevive a recrear el contenedor con el mismo volumen
 
 ## Phase 5: User Story 3 - Configurar sin modificar código (Priority: P3)
