@@ -1,21 +1,25 @@
 """Interfaz web de Silent Download (FastAPI).
 
-Solo recoge entradas y presenta resultados: la lógica vive en config, validators,
-downloader y errors. No tiene autenticación ni ofrece descarga de archivos al navegador.
+Solo recoge entradas y presenta resultados: la lógica vive en validators, downloader
+y errors. El servidor descarga a un directorio temporal y entrega el archivo una sola
+vez al navegador de quien lo pidió (se guarda en su equipo); después lo borra.
+No tiene autenticación.
 """
 
 import logging
 import os
+import shutil
+import tempfile
 import threading
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from silent_download import downloader
-from silent_download.config import resolve_output_dir, resolve_subdir
 from silent_download.errors import InvalidURLError, SilentDownloadError
 from silent_download.validators import validate_url
 
@@ -49,14 +53,11 @@ PAGE = """<!doctype html>
     <option value="video">Video (MP4)</option>
     <option value="audio">Audio (MP3)</option>
   </select>
-  <label for="folder">Carpeta de destino (opcional)</label>
-  <input type="text" id="folder" name="folder" placeholder="p. ej. musica/rock" autocomplete="off">
-  <small>Relativa a la carpeta de descargas del servidor. Vacío = carpeta por defecto.</small>
   <button type="submit" id="submit">Descargar</button>
 </form>
 <div id="status" role="status" aria-live="polite"></div>
 <p class="legal">Usa la herramienta solo con contenido propio o que tengas derecho a descargar,
-y respeta los términos de servicio de YouTube. Los archivos se guardan en el servidor.</p>
+y respeta los términos de servicio de YouTube. El archivo se descarga en tu equipo.</p>
 <script>
 const form = document.getElementById("form");
 const box = document.getElementById("status");
@@ -71,9 +72,18 @@ function show(kind, text) {
 
 function render(s) {
   if (s.state === "running") { show("running", "Descargando… esto puede tardar unos minutos."); submit.disabled = true; }
-  else if (s.state === "done") { show("done", "Descarga completada: " + s.file); submit.disabled = false; stop(); }
+  else if (s.state === "done") { show("done", "Descarga completada: " + s.file); submit.disabled = false; stop(); save(); }
   else if (s.state === "error") { show("error", s.message); submit.disabled = false; stop(); }
   else { submit.disabled = false; }
+}
+
+function save() {
+  const a = document.createElement("a");
+  a.href = "/api/file";
+  a.download = "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function stop() { if (timer) { clearInterval(timer); timer = null; } }
@@ -90,7 +100,6 @@ form.addEventListener("submit", async (ev) => {
   const body = {
     url: document.getElementById("url").value,
     mode: document.getElementById("mode").value,
-    folder: document.getElementById("folder").value,
   };
   try {
     const resp = await fetch("/api/downloads", {
@@ -113,7 +122,6 @@ poll().then(() => { if (submit.disabled) start(); });
 class DownloadRequest(BaseModel):
     url: str = ""
     mode: Literal["video", "audio"] = "video"
-    folder: str | None = None
 
 
 class DownloadState:
@@ -124,6 +132,7 @@ class DownloadState:
         self.state: Literal["idle", "running", "done", "error"] = "idle"
         self.message: str | None = None
         self.file: str | None = None
+        self.path: Path | None = None  # privado: nunca se expone al cliente
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -133,24 +142,40 @@ class DownloadState:
         with self.lock:
             if self.state == "running":
                 return False
-            self.state, self.message, self.file = "running", None, None
+            self.state, self.message, self.file, self.path = "running", None, None, None
             return True
 
-    def finish(self, state: str, message: str | None = None, file: str | None = None) -> None:
+    def finish(
+        self,
+        state: str,
+        message: str | None = None,
+        file: str | None = None,
+        path: Path | None = None,
+    ) -> None:
         with self.lock:
-            self.state, self.message, self.file = state, message, file  # type: ignore[assignment]
+            self.state, self.message, self.file, self.path = state, message, file, path  # type: ignore[assignment]
+
+    def take_file(self) -> Path | None:
+        """Entrega la ruta del archivo listo una sola vez y vuelve a reposo."""
+        with self.lock:
+            path = self.path
+            if path is not None:
+                self.state, self.message, self.file, self.path = "idle", None, None, None
+            return path
 
 
 def _run(state: DownloadState, url: str, mode: str, dest: Path) -> None:
     try:
-        result = downloader.download(url, mode, dest)  # type: ignore[arg-type]
+        result = Path(downloader.download(url, mode, dest))  # type: ignore[arg-type]
     except SilentDownloadError as exc:
+        shutil.rmtree(dest, ignore_errors=True)
         state.finish("error", message=str(exc))
     except Exception:  # noqa: BLE001 - nunca exponer trazas al cliente
         log.exception("Fallo inesperado en la descarga")
+        shutil.rmtree(dest, ignore_errors=True)
         state.finish("error", message=GENERIC_ERROR)
     else:
-        state.finish("done", file=Path(result).name)
+        state.finish("done", file=result.name, path=result)
 
 
 def create_app() -> FastAPI:
@@ -176,16 +201,31 @@ def create_app() -> FastAPI:
             if not raw_url:
                 raise InvalidURLError("La URL es obligatoria.")
             url = validate_url(raw_url)
-            dest = resolve_subdir(resolve_output_dir(None), req.folder)
         except SilentDownloadError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=422)
+        with state.lock:
+            stale = state.path
         if not state.try_start():
             return JSONResponse(
                 {"detail": "Hay una descarga en curso, inténtalo de nuevo al terminar."},
                 status_code=409,
             )
+        if stale is not None:  # archivo anterior que nadie recogió
+            shutil.rmtree(stale.parent, ignore_errors=True)
+        dest = Path(tempfile.mkdtemp(prefix="silent-download-"))
         threading.Thread(target=_run, args=(state, url, req.mode, dest), daemon=True).start()
         return JSONResponse({"state": "running"}, status_code=202)
+
+    @app.get("/api/file")
+    def get_file():
+        path = state.take_file()
+        if path is None or not path.is_file():
+            return JSONResponse({"detail": "No hay ningún archivo listo para descargar."}, status_code=404)
+        return FileResponse(
+            path,
+            filename=path.name,
+            background=BackgroundTask(shutil.rmtree, path.parent, ignore_errors=True),
+        )
 
     return app
 

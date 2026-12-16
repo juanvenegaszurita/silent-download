@@ -56,7 +56,7 @@ def test_index_shows_form(client):
     resp = client.get("/")
     assert resp.status_code == 200
     html = resp.text
-    assert 'id="url"' in html and 'id="mode"' in html and 'id="folder"' in html
+    assert 'id="url"' in html and 'id="mode"' in html and 'id="folder"' not in html
 
 
 def test_health(client):
@@ -101,11 +101,49 @@ def test_second_request_while_running_is_409(client, monkeypatch):
     wait_for(client, {"done"})
 
 
-def test_no_file_download_routes(client):
-    paths = {getattr(r, "path", "") for r in client.app.routes}
-    assert not any("file" in p or "static" in p for p in paths)
-    assert client.get("/downloads").status_code == 404
-    assert client.get("/api/files").status_code == 404
+def test_file_is_served_once_to_browser_and_removed(client, monkeypatch, tmp_path):
+    def real_file(url, mode, dest):
+        f = dest / "video [abc123].mp3"
+        f.write_bytes(b"datos")
+        return f
+
+    monkeypatch.setattr(web.downloader, "download", real_file)
+    client.post("/api/downloads", json={"url": URL, "mode": "audio"})
+    wait_for(client, {"done"})
+    resp = client.get("/api/file")
+    assert resp.status_code == 200
+    assert resp.content == b"datos"
+    assert "attachment" in resp.headers["content-disposition"]
+    assert "video" in resp.headers["content-disposition"]
+    assert client.get("/api/file").status_code == 404
+    assert client.get("/api/status").json()["state"] == "idle"
+
+
+def test_file_removed_from_server_after_delivery(client, monkeypatch):
+    seen = spy_dest(monkeypatch)
+
+    def real_file(url, mode, dest):
+        seen["dest"] = dest
+        f = dest / "v.mp4"
+        f.write_bytes(b"x")
+        return f
+
+    monkeypatch.setattr(web.downloader, "download", real_file)
+    client.post("/api/downloads", json={"url": URL})
+    wait_for(client, {"done"})
+    client.get("/api/file")
+    assert not seen["dest"].exists()
+
+
+def test_file_404_when_nothing_ready(client):
+    assert client.get("/api/file").status_code == 404
+
+
+def test_download_does_not_use_configured_server_dir(client, monkeypatch, base):
+    seen = spy_dest(monkeypatch)
+    client.post("/api/downloads", json={"url": URL})
+    wait_for(client, {"done"})
+    assert seen["dest"] != base and base not in seen["dest"].parents
 
 
 # ---- US2: errores claros ----
@@ -132,17 +170,6 @@ def test_non_youtube_url_is_422(client, monkeypatch):
 
 def test_invalid_mode_is_422(client):
     assert client.post("/api/downloads", json={"url": URL, "mode": "gif"}).status_code == 422
-
-
-def test_unwritable_folder_is_422(client, base):
-    ro = base / "ro"
-    ro.mkdir(parents=True)
-    ro.chmod(0o500)
-    try:
-        resp = client.post("/api/downloads", json={"url": URL, "folder": "ro"})
-    finally:
-        ro.chmod(0o700)
-    assert resp.status_code == 422
 
 
 def test_download_error_shows_clear_message(client, monkeypatch):
@@ -177,30 +204,3 @@ def test_can_retry_after_error(client, monkeypatch):
     monkeypatch.setattr(web.downloader, "download", fake_download)
     assert client.post("/api/downloads", json={"url": URL}).status_code == 202
     wait_for(client, {"done"})
-
-
-# ---- US3: carpeta de destino ----
-
-def test_no_folder_uses_env_dir(client, monkeypatch, base):
-    seen = spy_dest(monkeypatch)
-    client.post("/api/downloads", json={"url": URL})
-    wait_for(client, {"done"})
-    assert seen["dest"] == base
-
-
-def test_relative_folder_created_inside_base(client, monkeypatch, base):
-    seen = spy_dest(monkeypatch)
-    client.post("/api/downloads", json={"url": URL, "folder": "musica"})
-    wait_for(client, {"done"})
-    assert seen["dest"] == base / "musica"
-    assert (base / "musica").is_dir()
-
-
-@pytest.mark.parametrize("folder", ["../x", "/etc"])
-def test_folder_outside_base_is_422(client, monkeypatch, folder):
-    called = []
-    monkeypatch.setattr(web.downloader, "download", lambda *a: called.append(a))
-    resp = client.post("/api/downloads", json={"url": URL, "folder": folder})
-    assert resp.status_code == 422
-    assert "dentro de" in resp.json()["detail"]
-    assert called == []

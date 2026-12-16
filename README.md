@@ -44,12 +44,12 @@ pytest
 ```
 
 ## Interfaz web
-Formulario para pedir descargas desde el navegador (URL, video o audio, carpeta opcional), con estado y errores claros. Los archivos se guardan **en el servidor**; no hay descarga al navegador.
+Formulario para pedir descargas desde el navegador (URL, video o audio), con estado y errores claros. El servidor descarga a un directorio temporal y entrega el archivo al navegador de quien lo pidió (se guarda en su equipo, en su carpeta de descargas); luego lo borra del servidor.
 ```bash
 silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
 ```
 - Una sola descarga a la vez; si pides otra, se avisa.
-- La carpeta opcional debe quedar dentro de la carpeta de descargas del servidor (`SILENT_DOWNLOAD_DIR` o la de por defecto); las rutas fuera de ella se rechazan.
+- El archivo se entrega una sola vez (`/api/file`); `SILENT_DOWNLOAD_DIR` aplica solo a la CLI.
 
 > **Advertencia de seguridad:** la interfaz web **no tiene autenticación**. Cualquiera con acceso a la URL puede descargar contenido desde tu servidor. Protégela en el despliegue (por ejemplo, autenticación básica o SSO en Coolify, o un proxy) y no la expongas sin protección a Internet.
 
