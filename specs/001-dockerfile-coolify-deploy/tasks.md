@@ -20,7 +20,7 @@ description: "Task list for despliegue en contenedor para Coolify"
 ## Phase 2: Foundational
 
 - [X] T002 Crear `Dockerfile` en la raíz con base `python:3.12-slim`, instalación de `ffmpeg` con `apt-get install --no-install-recommends` y limpieza de listas de apt (research.md: Imagen base)
-- [ ] T003 Completar `Dockerfile`: copiar `pyproject.toml`, `README.md` y `src/`, e instalar con `pip install --no-cache-dir .` para dejar `silent-download` en el PATH (research.md: Construcción)
+- [X] T003 Completar `Dockerfile`: copiar `pyproject.toml`, `README.md` y `src/`, e instalar con `pip install --no-cache-dir .` para dejar `silent-download` en el PATH (research.md: Construcción)
 
 **Checkpoint**: `docker build -t silent-download .` termina sin errores.
 
