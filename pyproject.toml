@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "silent-download"
+version = "0.1.0"
+description = "Descarga video o audio de YouTube desde la línea de comandos"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["yt-dlp>=2024.12.0,<2027"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+silent-download = "silent_download.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
