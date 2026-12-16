@@ -1,6 +1,6 @@
 # Silent Download
 
-CLI que descarga video (MP4) o audio (MP3) de YouTube a partir de una URL.
+CLI (y opcionalmente interfaz web) que descarga video (MP4) o audio (MP3) de YouTube a partir de una URL.
 
 > Úsalo solo para contenido propio o que tengas derecho a descargar. Respeta los términos de servicio de YouTube y los derechos de autor.
 
@@ -11,7 +11,7 @@ CLI que descarga video (MP4) o audio (MP3) de YouTube a partir de una URL.
 ## Instalación
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,web]"
 ```
 
 ## Uso
@@ -31,6 +31,7 @@ Carpeta de destino, por precedencia: `--output` > variable `SILENT_DOWNLOAD_DIR`
 src/silent_download/
 ├── cli.py         # argumentos y salida al usuario
 ├── config.py      # resolución de la carpeta de destino
+├── web.py         # interfaz web (FastAPI)
 ├── downloader.py  # envoltorio de yt-dlp (video/audio)
 ├── validators.py  # validación de URL y ruta
 └── errors.py      # excepciones propias
@@ -42,21 +43,32 @@ tests/             # pytest, con yt-dlp mockeado
 pytest
 ```
 
-## Despliegue en Coolify
-El `Dockerfile` de la raíz construye una imagen con la CLI, `yt-dlp` y ffmpeg. Corre como usuario sin privilegios (`app`, UID 1000), no expone puertos y queda en ejecución (`sleep infinity`) porque la CLI termina tras cada descarga: se usa desde la terminal del contenedor.
+## Interfaz web
+Formulario para pedir descargas desde el navegador (URL, video o audio, carpeta opcional), con estado y errores claros. Los archivos se guardan **en el servidor**; no hay descarga al navegador.
+```bash
+silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
+```
+- Una sola descarga a la vez; si pides otra, se avisa.
+- La carpeta opcional debe quedar dentro de la carpeta de descargas del servidor (`SILENT_DOWNLOAD_DIR` o la de por defecto); las rutas fuera de ella se rechazan.
 
-1. En Coolify crea un recurso desde el repositorio con el build pack **Dockerfile**. No hace falta `docker-compose`.
-2. En **Persistent Storage** añade un volumen montado en `/downloads` para conservar los archivos entre reinicios y redespliegues.
-3. (Opcional) En **Environment Variables** define `SILENT_DOWNLOAD_DIR` para cambiar la carpeta de destino. Por defecto es `/downloads`.
-4. Despliega y abre la **Terminal** del servicio. Ejemplos:
+> **Advertencia de seguridad:** la interfaz web **no tiene autenticación**. Cualquiera con acceso a la URL puede descargar contenido desde tu servidor. Protégela en el despliegue (por ejemplo, autenticación básica o SSO en Coolify, o un proxy) y no la expongas sin protección a Internet.
+
+## Despliegue en Coolify
+El `Dockerfile` de la raíz construye una imagen con la CLI, la interfaz web, `yt-dlp` y ffmpeg. Corre como usuario sin privilegios (`app`, UID 1000), arranca la web en el puerto **8000** y declara un `HEALTHCHECK` sobre `/health`. La CLI sigue disponible desde la terminal del contenedor.
+
+1. En Coolify crea un recurso desde el repositorio con el build pack **Dockerfile** y puerto expuesto **8000**. No hace falta `docker-compose`.
+2. **Protege el acceso** (ver la advertencia de seguridad de arriba).
+3. En **Persistent Storage** añade un volumen montado en `/downloads` para conservar los archivos entre reinicios y redespliegues.
+4. (Opcional) En **Environment Variables** define `SILENT_DOWNLOAD_DIR` para cambiar la carpeta base. Por defecto es `/downloads`.
+5. Despliega y abre la URL del servicio. También puedes usar la **Terminal** del servicio:
    ```bash
-   silent-download https://youtu.be/XXXX            # video en /downloads
-   silent-download https://youtu.be/XXXX --audio    # solo audio (mp3)
-   silent-download https://youtu.be/XXXX -o /downloads/musica
+   silent-download https://youtu.be/XXXX --audio -o /downloads/musica
    ```
 
-La precedencia de la carpeta de destino es la misma: `--output` > `SILENT_DOWNLOAD_DIR` > valor por defecto de la imagen (`/downloads`).
+La precedencia de la carpeta de destino es la misma en CLI y web: carpeta indicada > `SILENT_DOWNLOAD_DIR` > valor por defecto de la imagen (`/downloads`).
 
 Si la descarga falla con "No hay permiso de escritura en: /downloads", el volumen montado pertenece a `root`: ajusta su propietario al UID 1000 (por ejemplo, `chown 1000:1000` sobre la carpeta del volumen en el servidor).
+
+> Esta versión sustituye el arranque anterior (`sleep infinity`, sin puertos) por el servidor web.
 
 > Usa la herramienta solo con contenido propio o que tengas derecho a descargar, y respeta los términos de servicio de YouTube.

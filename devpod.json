@@ -1,0 +1,10 @@
+{
+  "apps": [
+    {
+      "name": "web",
+      "cwd": ".",
+      "command": "SILENT_DOWNLOAD_DIR=/tmp/silent-download-dev .venv/bin/python -c 'from silent_download.web import main; main()'",
+      "ready": "/health"
+    }
+  ]
+}

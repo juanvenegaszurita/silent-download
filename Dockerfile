@@ -8,7 +8,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir ".[web]"
 
 # Usuario sin privilegios (UID 1000) con directorio home
 RUN useradd --create-home --uid 1000 app
@@ -17,8 +17,14 @@ RUN useradd --create-home --uid 1000 app
 RUN mkdir -p /downloads && chown app:app /downloads
 ENV SILENT_DOWNLOAD_DIR=/downloads
 
+# Interfaz web (sin autenticación propia: protégela en Coolify o con un proxy)
+ENV PORT=8000
+EXPOSE 8000
+
 USER app
 
-# La CLI termina tras cada descarga: el contenedor queda activo para usar la terminal de Coolify.
-# Sin EXPOSE: la herramienta no ofrece interfaz de red.
-CMD ["sleep", "infinity"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python -c "import os,urllib.request as u; u.urlopen('http://127.0.0.1:%s/health' % os.environ.get('PORT','8000'), timeout=3)"
+
+# La CLI sigue disponible desde la terminal del contenedor: silent-download <url>
+CMD ["silent-download-web"]

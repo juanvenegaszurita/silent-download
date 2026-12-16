@@ -11,10 +11,12 @@ requires-python = ">=3.11"
 dependencies = ["yt-dlp>=2024.12.0,<2027"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+web = ["fastapi>=0.110", "uvicorn>=0.29"]
+dev = ["pytest>=8", "httpx>=0.27"]
 
 [project.scripts]
 silent-download = "silent_download.cli:main"
+silent-download-web = "silent_download.web:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
