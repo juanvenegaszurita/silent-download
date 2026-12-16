@@ -13,3 +13,7 @@ RUN pip install --no-cache-dir .
 # Usuario sin privilegios (UID 1000) con directorio home
 RUN useradd --create-home --uid 1000 app
 USER app
+
+# La CLI termina tras cada descarga: el contenedor queda activo para usar la terminal de Coolify.
+# Sin EXPOSE: la herramienta no ofrece interfaz de red.
+CMD ["sleep", "infinity"]
