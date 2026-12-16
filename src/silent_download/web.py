@@ -18,12 +18,13 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from silent_download import downloader
 from silent_download.errors import InvalidURLError, SilentDownloadError
+from silent_download.theme import THEME_CSS
 from silent_download.validators import validate_playlist_url, validate_url
 
 log = logging.getLogger("silent_download.web")
@@ -38,24 +39,56 @@ PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Silent Download</title>
+<link rel="stylesheet" href="/theme.css">
+<script>
+function themeMode() {
+  try { return localStorage.getItem("theme") || "system"; } catch (e) { return "system"; }
+}
+function applyTheme() {
+  const m = themeMode();
+  const dark = m === "dark" || (m === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+}
+applyTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+</script>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem;
+         background: var(--color-bg); color: var(--color-text); }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+  h1 { margin: 0; color: var(--color-primary); }
   label { display: block; margin-top: 1rem; font-weight: 600; }
   label.check { font-weight: normal; }
-  input[type=text], select { width: 100%; padding: .5rem; box-sizing: border-box; }
-  button { margin-top: 1.5rem; padding: .6rem 1.2rem; }
+  input[type=text], select { width: 100%; padding: .5rem; box-sizing: border-box; color: var(--color-text);
+         background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: .4rem; }
+  button { margin-top: 1.5rem; padding: .6rem 1.2rem; cursor: pointer; border-radius: .4rem;
+           color: var(--color-text); background: var(--color-surface-3); border: 1px solid var(--color-border-strong); }
+  button[type=submit] { color: rgb(var(--c-on-primary)); background: var(--color-primary); border-color: var(--color-primary); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+  #theme-toggle { margin: 0; padding: .35rem .8rem; }
+  form { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: .6rem;
+         padding: 0 1rem 1rem; box-shadow: var(--shadow-1); }
   #status { margin-top: 1.5rem; padding: .8rem; border-radius: .4rem; display: none; }
-  .running { background: #fff7d6; } .done { background: #dff5e1; } .error { background: #fde0e0; }
-  small, .legal { color: #555; }
+  .running { background: rgb(var(--c-tertiary-fixed) / 35%); color: var(--color-text); border: 1px solid rgb(var(--c-tertiary)); }
+  .done { background: rgb(var(--c-primary-container) / 25%); color: var(--color-text); border: 1px solid rgb(var(--c-primary)); }
+  .error { background: rgb(var(--c-error-container)); color: rgb(var(--c-on-error-container)); border: 1px solid rgb(var(--c-error)); }
+  small, .legal { color: var(--color-text-muted); }
+  progress { accent-color: var(--color-primary); }
+  a { color: var(--color-primary); }
   #items { list-style: none; padding: 0; margin: 1rem 0 0; }
-  #items li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid #eee; }
+  #items li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid var(--color-border); }
   #items .t { flex: 1; overflow-wrap: anywhere; }
   #items progress { width: 6rem; } #items .retry { margin: 0; padding: .15rem .6rem; }
-  .st-pending { color: #666; } .st-running { color: #7a5c00; } .st-done { color: #1d7a2f; } .st-error { color: #b00020; }
+  .st-pending { color: var(--color-text-muted); } .st-running { color: rgb(var(--c-tertiary)); }
+  .st-done { color: var(--color-primary); } .st-error { color: rgb(var(--c-error)); }
 </style>
 </head>
 <body>
-<h1>Silent Download</h1>
+<header>
+  <h1>Silent Download</h1>
+  <button type="button" id="theme-toggle" aria-label="Cambiar tema"></button>
+</header>
 <form id="form">
   <label for="url">URL de YouTube</label>
   <input type="text" id="url" name="url" placeholder="https://youtu.be/..." autocomplete="off">
@@ -79,6 +112,16 @@ const box = document.getElementById("status");
 const submit = document.getElementById("submit");
 const LABELS = { pending: "En espera", running: "Descargando…", done: "Listo", error: "Error" };
 const saved = new Set();
+const THEME_LABELS = { system: "🖥 Sistema", light: "☀ Día", dark: "🌙 Noche" };
+const THEME_ORDER = ["system", "light", "dark"];
+const themeBtn = document.getElementById("theme-toggle");
+themeBtn.textContent = THEME_LABELS[themeMode()];
+themeBtn.addEventListener("click", () => {
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(themeMode()) + 1) % THEME_ORDER.length];
+  try { localStorage.setItem("theme", next); } catch (e) { /* sin almacenamiento */ }
+  themeBtn.textContent = THEME_LABELS[next];
+  applyTheme();
+});
 let timer = null;
 let lastBody = null;
 
@@ -430,6 +473,10 @@ def create_app() -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
         return PAGE
+
+    @app.get("/theme.css")
+    def theme_css() -> Response:
+        return Response(THEME_CSS, media_type="text/css")
 
     @app.get("/health")
     def health() -> dict:
