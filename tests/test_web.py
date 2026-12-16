@@ -65,7 +65,7 @@ def test_health(client):
 
 def test_initial_status_idle(client):
     assert client.get("/api/status").json() == {
-        "state": "idle", "message": None, "file": None, "progress": None, "playlist": False, "items": [],
+        "state": "idle", "message": None, "file": None, "progress": None, "playlist": False, "job": 0, "items": [],
     }
 
 

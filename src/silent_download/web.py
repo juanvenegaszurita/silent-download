@@ -11,13 +11,16 @@ navegador de quien los pidió (se guardan en su equipo). No tiene autenticación
 
 import logging
 import os
+import secrets
 import shutil
 import tempfile
 import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
@@ -30,6 +33,11 @@ from silent_download.validators import validate_playlist_url, validate_url
 log = logging.getLogger("silent_download.web")
 
 MAX_PLAYLIST = 100
+MAX_HISTORY = 20  # descargas recordadas por sesión
+MAX_SESSIONS = 200  # sesiones en memoria; se expulsa la menos usada que no esté descargando
+MAX_CONCURRENT = 3  # descargas simultáneas en todo el servidor
+SESSION_COOKIE = "sd_session"
+NO_SESSION_PATHS = {"/health", "/theme.css"}
 
 GENERIC_ERROR = "Error inesperado durante la descarga. Revisa los registros del servidor."
 
@@ -76,6 +84,11 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   small, .legal { color: var(--color-text-muted); }
   progress { accent-color: var(--color-primary); }
   a { color: var(--color-primary); }
+  #history h2 { font-size: 1.1rem; margin: 1.5rem 0 0; }
+  #history-list { list-style: none; padding: 0; margin: .5rem 0 0; }
+  #history-list li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid var(--color-border); }
+  #history-list .t { flex: 1; overflow-wrap: anywhere; }
+  #items, #history-list { list-style: none; }
   #items { list-style: none; padding: 0; margin: 1rem 0 0; }
   #items li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid var(--color-border); }
   #items .t { flex: 1; overflow-wrap: anywhere; }
@@ -104,6 +117,10 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 <progress id="bar" max="100" value="0" style="display:none;width:100%;margin-top:.5rem"></progress>
 <button type="button" id="retry-all" style="display:none">Reintentar</button>
 <ul id="items"></ul>
+<section id="history" style="display:none">
+  <h2>Historial de esta sesión</h2>
+  <ul id="history-list"></ul>
+</section>
 <p class="legal">Usa la herramienta solo con contenido propio o que tengas derecho a descargar,
 y respeta los términos de servicio de YouTube. Los archivos se descargan en tu equipo.</p>
 <script>
@@ -111,7 +128,23 @@ const form = document.getElementById("form");
 const box = document.getElementById("status");
 const submit = document.getElementById("submit");
 const LABELS = { pending: "En espera", running: "Descargando…", done: "Listo", error: "Error" };
-const saved = new Set();
+// Qué archivos de la descarga actual ya se guardaron: sobrevive a recargar la página
+// (sessionStorage) para no volver a disparar descargas automáticas.
+let savedState = { job: 0, keys: [] };
+try { savedState = JSON.parse(sessionStorage.getItem("saved")) || savedState; } catch (e) { /* vacío */ }
+let currentJob = 0;
+function wasSaved(key) { return savedState.job === currentJob && savedState.keys.includes(key); }
+function markSaved(key) {
+  if (savedState.job !== currentJob) { savedState = { job: currentJob, keys: [] }; }
+  if (!savedState.keys.includes(key)) { savedState.keys.push(key); }
+  persistSaved();
+}
+function unmarkSaved(key) {
+  if (savedState.job === currentJob) { savedState.keys = savedState.keys.filter((k) => k !== key); persistSaved(); }
+}
+function persistSaved() {
+  try { sessionStorage.setItem("saved", JSON.stringify(savedState)); } catch (e) { /* sin almacenamiento */ }
+}
 const THEME_LABELS = { system: "🖥 Sistema", light: "☀ Día", dark: "🌙 Noche" };
 const THEME_ORDER = ["system", "light", "dark"];
 const themeBtn = document.getElementById("theme-toggle");
@@ -124,6 +157,12 @@ themeBtn.addEventListener("click", () => {
 });
 let timer = null;
 let lastBody = null;
+try { lastBody = JSON.parse(sessionStorage.getItem("lastBody")); } catch (e) { /* vacío */ }
+if (lastBody) {
+  document.getElementById("url").value = lastBody.url || "";
+  document.getElementById("mode").value = lastBody.mode || "video";
+  document.getElementById("playlist").checked = !!lastBody.playlist;
+}
 
 function show(kind, text) {
   box.className = kind;
@@ -144,7 +183,7 @@ async function retryItem(i) {
   try {
     const resp = await fetch("/api/downloads/" + i + "/retry", { method: "POST" });
     if (resp.status === 202) {
-      saved.delete(i); submit.disabled = true;
+      unmarkSaved("item" + i); submit.disabled = true;
       show("running", "Reintentando el video " + (i + 1) + "…");
       start(); poll(); return;
     }
@@ -189,7 +228,7 @@ function renderItems(items, busy) {
       a.download = "";
       a.textContent = "Guardar";
       li.append(a);
-      if (!saved.has(i)) { saved.add(i); save(a.href); }
+      if (!wasSaved("item" + i)) { markSaved("item" + i); save(a.href); }
     }
     ul.append(li);
   });
@@ -197,6 +236,10 @@ function renderItems(items, busy) {
 
 function render(s) {
   const items = s.items || [];
+  const finished = s.state === "done" || s.state === "error" || s.state === "idle";
+  if (finished && lastState === "running") { loadHistory(); }
+  lastState = s.state;
+  currentJob = s.job || 0;
   renderItems(items, s.state === "running");
   if (s.state === "running") {
     show("running", s.playlist
@@ -208,7 +251,7 @@ function render(s) {
   } else if (s.state === "done") {
     show("done", s.playlist ? s.message : "Descarga completada: " + s.file);
     submit.disabled = false; stop(); bar(null); setRetry(false);
-    if (!s.playlist && s.file) { save("/api/file"); }
+    if (!s.playlist && s.file && !wasSaved("single")) { markSaved("single"); save("/api/file"); }
   } else if (s.state === "error") {
     show("error", s.message);
     submit.disabled = false; stop(); bar(null);
@@ -247,13 +290,13 @@ form.addEventListener("submit", (ev) => {
 
 async function send(body) {
   lastBody = body;
+  try { sessionStorage.setItem("lastBody", JSON.stringify(body)); } catch (e) { /* sin almacenamiento */ }
   setRetry(false);
   try {
     const resp = await fetch("/api/downloads", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     if (resp.status === 202) {
-      saved.clear();
       show("running", "Descargando… esto puede tardar unos minutos.");
       submit.disabled = true; start(); return;
     }
@@ -265,6 +308,35 @@ async function send(body) {
 
 document.getElementById("retry-all").addEventListener("click", retryAll);
 
+const HIST_LABELS = { done: "Completada", error: "Con error" };
+
+async function loadHistory() {
+  let list = [];
+  try { list = await (await fetch("/api/history")).json(); } catch (e) { return; }
+  const ul = document.getElementById("history-list");
+  ul.replaceChildren();
+  document.getElementById("history").style.display = list.length ? "block" : "none";
+  list.forEach((h) => {
+    const li = document.createElement("li");
+    const t = document.createElement("span");
+    t.className = "t";
+    const kind = h.playlist ? "Lista" : (h.mode === "audio" ? "Audio" : "Video");
+    t.textContent = kind + ": " + h.title;
+    const st = document.createElement("span");
+    st.className = "st-" + h.state;
+    let label = HIST_LABELS[h.state] || h.state;
+    if (h.playlist && h.items.length) {
+      label += " (" + h.items.filter((i) => i.state === "done").length + "/" + h.items.length + ")";
+    }
+    st.textContent = label;
+    li.append(t, st);
+    if (h.state === "error" && h.message) { li.title = h.message; }
+    ul.append(li);
+  });
+}
+
+let lastState = null;
+loadHistory();
 poll().then(() => { if (submit.disabled) start(); });
 </script>
 </body>
@@ -295,6 +367,9 @@ class DownloadState:
         self.item_urls: list[str] = []
         self.mode = "video"
         self.root: Path | None = None
+        self.url = ""
+        self.job = 0  # número de descarga dentro de la sesión (sube en cada una nueva)
+        self.history: list[dict] = []
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -304,17 +379,50 @@ class DownloadState:
                 "file": self.file,
                 "progress": self.progress,
                 "playlist": self.playlist,
+                "job": self.job,
                 "items": [dict(it) for it in self.items],
             }
 
-    def try_start(self, playlist: bool = False, mode: str = "video") -> tuple[bool, Path | None]:
+    def history_snapshot(self) -> list[dict]:
+        with self.lock:
+            return [dict(h, items=[dict(i) for i in h["items"]]) for h in reversed(self.history)]
+
+    def is_running(self) -> bool:
+        with self.lock:
+            return self.state == "running"
+
+    def _record(self) -> None:
+        """Anota (o actualiza) la descarga actual en el historial. Requiere el lock."""
+        if self.job == 0:
+            return
+        entry = {
+            "job": self.job,
+            "url": self.url,
+            "mode": self.mode,
+            "playlist": self.playlist,
+            "state": self.state,
+            "message": self.message,
+            "title": self.file or self.url,
+            "items": [{"title": i["title"], "state": i["state"]} for i in self.items],
+            "finished_at": int(time.time()),
+        }
+        if self.history and self.history[-1]["job"] == self.job:
+            self.history[-1] = entry
+        else:
+            self.history.append(entry)
+            del self.history[:-MAX_HISTORY]
+
+    def try_start(
+        self, playlist: bool = False, mode: str = "video", url: str = ""
+    ) -> tuple[bool, Path | None]:
         """Reserva la descarga. Devuelve (ok, directorio anterior sin recoger)."""
         with self.lock:
             if self.state == "running":
                 return False, None
             stale = self.root
             self.state, self.message, self.file, self.progress = "running", None, None, 0
-            self.playlist, self.items, self.mode = playlist, [], mode
+            self.playlist, self.items, self.mode, self.url = playlist, [], mode, url
+            self.job += 1
             self.path, self.item_paths, self.item_urls, self.root = None, {}, [], None
             return True, stale
 
@@ -356,6 +464,7 @@ class DownloadState:
             self.state, self.message, self.file, self.path = state, message, file, path  # type: ignore[assignment]
             if state == "done" and not self.playlist:
                 self.progress = 100
+            self._record()
 
     def take_file(self) -> Path | None:
         """Entrega la ruta del video suelto una sola vez y vuelve a reposo."""
@@ -466,9 +575,52 @@ def _retry_item(state: DownloadState, i: int, url: str, mode: str, root: Path) -
         _finish_playlist(state)
 
 
+class Sessions:
+    """Una DownloadState por sesión de navegador (cookie), con tope y expulsión LRU."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self._by_id: OrderedDict[str, DownloadState] = OrderedDict()
+
+    def get(self, sid: str | None) -> tuple[str, DownloadState]:
+        evicted: list[Path] = []
+        with self.lock:
+            if sid is not None and sid in self._by_id:
+                self._by_id.move_to_end(sid)
+                return sid, self._by_id[sid]
+            sid = secrets.token_urlsafe(24)  # nunca se reutiliza un id que mande el cliente
+            state = self._by_id[sid] = DownloadState()
+            for old in list(self._by_id):
+                if len(self._by_id) <= MAX_SESSIONS:
+                    break
+                candidate = self._by_id[old]
+                if old != sid and not candidate.is_running():
+                    del self._by_id[old]
+                    if candidate.root is not None:
+                        evicted.append(candidate.root)
+        for root in evicted:
+            shutil.rmtree(root, ignore_errors=True)
+        return sid, state
+
+    def running(self) -> int:
+        with self.lock:
+            states = list(self._by_id.values())
+        return sum(s.is_running() for s in states)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Silent Download", docs_url=None, redoc_url=None, openapi_url=None)
-    state = DownloadState()
+    sessions = Sessions()
+    start_lock = threading.Lock()  # hace atómico "comprobar el tope global + reservar"
+
+    @app.middleware("http")
+    async def session_middleware(request: Request, call_next):
+        if request.url.path in NO_SESSION_PATHS:
+            return await call_next(request)
+        sid, request.state.dl = sessions.get(request.cookies.get(SESSION_COOKIE))
+        response = await call_next(request)
+        response.set_cookie(SESSION_COOKIE, sid, httponly=True, samesite="lax")
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
@@ -483,11 +635,16 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/api/status")
-    def status() -> dict:
-        return state.snapshot()
+    def status(request: Request) -> dict:
+        return request.state.dl.snapshot()
+
+    @app.get("/api/history")
+    def history(request: Request) -> list[dict]:
+        return request.state.dl.history_snapshot()
 
     @app.post("/api/downloads", status_code=202)
-    def create_download(req: DownloadRequest) -> JSONResponse:
+    def create_download(req: DownloadRequest, request: Request) -> JSONResponse:
+        state: DownloadState = request.state.dl
         raw_url = req.url.strip()
         try:
             if not raw_url:
@@ -495,12 +652,20 @@ def create_app() -> FastAPI:
             url = validate_playlist_url(raw_url) if req.playlist else validate_url(raw_url)
         except SilentDownloadError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=422)
-        started, stale = state.try_start(req.playlist, req.mode)
-        if not started:
-            return JSONResponse(
-                {"detail": "Hay una descarga en curso, inténtalo de nuevo al terminar."},
-                status_code=409,
-            )
+        with start_lock:
+            if state.is_running():
+                return JSONResponse(
+                    {"detail": "Hay una descarga en curso, inténtalo de nuevo al terminar."},
+                    status_code=409,
+                )
+            if sessions.running() >= MAX_CONCURRENT:
+                return JSONResponse(
+                    {"detail": "El servidor está ocupado con otras descargas, inténtalo en unos minutos."},
+                    status_code=409,
+                )
+            started, stale = state.try_start(req.playlist, req.mode, raw_url)
+        if not started:  # no debería ocurrir: solo esta sesión puede iniciar la suya
+            return JSONResponse({"detail": "Hay una descarga en curso."}, status_code=409)
         if stale is not None:  # archivos anteriores que nadie recogió
             shutil.rmtree(stale, ignore_errors=True)
         dest = Path(tempfile.mkdtemp(prefix="silent-download-"))
@@ -510,7 +675,8 @@ def create_app() -> FastAPI:
         return JSONResponse({"state": "running"}, status_code=202)
 
     @app.post("/api/downloads/{index}/retry", status_code=202)
-    def retry_item(index: int) -> JSONResponse:
+    def retry_item(index: int, request: Request) -> JSONResponse:
+        state: DownloadState = request.state.dl
         result, url, mode, root = state.try_retry(index)
         if result == "missing":
             return JSONResponse({"detail": "Ese video no existe en la lista."}, status_code=404)
@@ -523,8 +689,8 @@ def create_app() -> FastAPI:
         return JSONResponse({"state": "running"}, status_code=202)
 
     @app.get("/api/file")
-    def get_file():
-        path = state.take_file()
+    def get_file(request: Request):
+        path = request.state.dl.take_file()
         if path is None or not path.is_file():
             return JSONResponse({"detail": "No hay ningún archivo listo para descargar."}, status_code=404)
         return FileResponse(
@@ -534,8 +700,8 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/api/file/{index}")
-    def get_item_file(index: int):
-        path = state.item_file(index)
+    def get_item_file(index: int, request: Request):
+        path = request.state.dl.item_file(index)
         if path is None or not path.is_file():
             return JSONResponse({"detail": "Ese archivo no está disponible."}, status_code=404)
         return FileResponse(path, filename=path.name)
