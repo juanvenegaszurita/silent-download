@@ -30,7 +30,7 @@ description: "Task list for despliegue en contenedor para Coolify"
 
 **Independent Test**: escenarios 1–4 y 7 de `quickstart.md`.
 
-- [ ] T004 [US1] En `Dockerfile`, crear el usuario `app` (UID 1000) y terminar con `USER app` (FR-006, contracts/container-contract.md: Usuario)
+- [X] T004 [US1] En `Dockerfile`, crear el usuario `app` (UID 1000) y terminar con `USER app` (FR-006, contracts/container-contract.md: Usuario)
 - [ ] T005 [US1] En `Dockerfile`, definir `CMD ["sleep", "infinity"]` y no declarar `EXPOSE` (FR-003, FR-010)
 - [ ] T006 [US1] Validar los escenarios 1–4 y 7 de `specs/001-dockerfile-coolify-deploy/quickstart.md`: construcción, contenedor en ejecución, `silent-download --help`, `ffmpeg -version`, `id -u` = 1000 y sin puertos expuestos
 

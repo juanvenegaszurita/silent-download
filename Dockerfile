@@ -9,3 +9,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install --no-cache-dir .
+
+# Usuario sin privilegios (UID 1000) con directorio home
+RUN useradd --create-home --uid 1000 app
+USER app
