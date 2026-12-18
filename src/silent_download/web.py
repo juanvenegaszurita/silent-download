@@ -17,11 +17,12 @@ import shutil
 import tempfile
 import threading
 import time
+import zipfile
 from collections import OrderedDict
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -44,6 +45,10 @@ RATE_WINDOW = 60  # segundos de la ventana de límite de peticiones
 API_RATE_MAX = 240  # peticiones de cualquier tipo por IP y ventana (el sondeo usa ~30/min)
 POST_RATE_MAX = 6  # peticiones que inician descargas o reintentos por IP y ventana
 MAX_BODY_BYTES = 16 * 1024
+MAX_SEARCH_RESULTS = 15
+MAX_QUERY = 100  # caracteres de una búsqueda
+SEARCH_RATE_MAX = 10  # búsquedas / lecturas de lista por IP y ventana (consultan YouTube)
+MAX_SEARCHES = 2  # consultas a YouTube simultáneas en todo el servidor
 SESSION_COOKIE = "sd_session"
 NO_SESSION_PATHS = {"/health", "/theme.css"}
 
@@ -83,8 +88,20 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   button:disabled { opacity: .55; cursor: not-allowed; }
   :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
   #theme-toggle { margin: 0; padding: .35rem .8rem; }
-  form { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: .6rem;
-         padding: 0 1rem 1rem; box-shadow: var(--shadow-1); }
+  .card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: .6rem;
+          padding: 0 1rem 1rem; margin-top: 1rem; box-shadow: var(--shadow-1); }
+  .row { display: flex; gap: .5rem; align-items: center; margin-top: .4rem; }
+  .row.between { justify-content: space-between; flex-wrap: wrap; margin-top: 1rem; }
+  .row select { width: auto; } .row button { margin: 0; }
+  button.primary { color: rgb(var(--c-on-primary)); background: var(--color-primary); border-color: var(--color-primary); }
+  #search-msg { margin-top: .6rem; color: var(--color-text-muted); }
+  #search-msg.err { color: rgb(var(--c-error)); }
+  #result-list { list-style: none; padding: 0; margin: .5rem 0 0; max-height: 22rem; overflow-y: auto; }
+  #result-list li { display: flex; gap: .6rem; align-items: center; padding: .45rem 0; border-bottom: 1px solid var(--color-border); }
+  #result-list .t { flex: 1; overflow-wrap: anywhere; }
+  #result-list .meta { color: var(--color-text-muted); font-size: .85rem; }
+  #result-list button { margin: 0; padding: .2rem .6rem; }
+  #selection-bar button { margin: 0; padding: .4rem .8rem; }
   #status { margin-top: 1.5rem; padding: .8rem; border-radius: .4rem; display: none; }
   .running { background: rgb(var(--c-tertiary-fixed) / 35%); color: var(--color-text); border: 1px solid rgb(var(--c-tertiary)); }
   .done { background: rgb(var(--c-primary-container) / 25%); color: var(--color-text); border: 1px solid rgb(var(--c-primary)); }
@@ -110,19 +127,51 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <h1>Silent Download</h1>
   <button type="button" id="theme-toggle" aria-label="Cambiar tema"></button>
 </header>
-<form id="form">
-  <label for="url">URL de YouTube</label>
-  <input type="text" id="url" name="url" placeholder="https://youtu.be/..." autocomplete="off">
-  <label class="check"><input type="checkbox" id="playlist" name="playlist"> Es una lista de reproducción</label>
-  <label for="mode">Tipo</label>
+<div class="card">
+  <label for="mode">Formato de la descarga</label>
   <select id="mode" name="mode">
     <option value="video">Video (MP4)</option>
     <option value="audio">Audio (MP3)</option>
   </select>
+</div>
+<section class="card" id="search-section">
+  <form id="search-form">
+    <label for="q">Buscar en YouTube</label>
+    <div class="row">
+      <input type="text" id="q" maxlength="100" placeholder="p. ej. música para estudiar" autocomplete="off">
+      <select id="kind" aria-label="Qué buscar">
+        <option value="video">Videos</option>
+        <option value="playlist">Listas</option>
+      </select>
+      <button type="submit" id="search-btn">Buscar</button>
+    </div>
+  </form>
+  <div id="search-msg" role="status" aria-live="polite"></div>
+  <div id="results" style="display:none">
+    <div class="row between">
+      <strong id="results-title"></strong>
+      <button type="button" id="back-btn" style="display:none">← Resultados</button>
+    </div>
+    <ul id="result-list"></ul>
+    <div id="selection-bar" class="row between" style="display:none">
+      <label class="check"><input type="checkbox" id="select-all"> Seleccionar todo <span id="sel-count"></span></label>
+      <span>
+        <button type="button" id="dl-selected" class="primary">Descargar seleccionados</button>
+        <button type="button" id="dl-zip">Todo en un ZIP</button>
+      </span>
+    </div>
+  </div>
+</section>
+<form id="form" class="card">
+  <label for="url">…o pega la URL de un video o lista</label>
+  <input type="text" id="url" name="url" placeholder="https://youtu.be/..." autocomplete="off">
+  <label class="check"><input type="checkbox" id="playlist" name="playlist"> Es una lista de reproducción</label>
+  <label class="check"><input type="checkbox" id="bundle" name="bundle"> Juntar todo en un único ZIP (listas)</label>
   <button type="submit" id="submit">Descargar</button>
 </form>
 <div id="status" role="status" aria-live="polite"></div>
 <progress id="bar" max="100" value="0" style="display:none;width:100%;margin-top:.5rem"></progress>
+<button type="button" id="zip-btn" style="display:none">Descargar todo en un ZIP</button>
 <button type="button" id="retry-all" style="display:none">Reintentar</button>
 <button type="button" id="cancel-queued" style="display:none">Salir de la cola</button>
 <ul id="items"></ul>
@@ -170,7 +219,8 @@ try { lastBody = JSON.parse(sessionStorage.getItem("lastBody")); } catch (e) { /
 if (lastBody) {
   document.getElementById("url").value = lastBody.url || "";
   document.getElementById("mode").value = lastBody.mode || "video";
-  document.getElementById("playlist").checked = !!lastBody.playlist;
+  document.getElementById("playlist").checked = !!lastBody.playlist && !lastBody.videos;
+  document.getElementById("bundle").checked = !!lastBody.bundle;
 }
 
 function show(kind, text) {
@@ -206,7 +256,7 @@ async function retryAll() {
   await send(lastBody);
 }
 
-function renderItems(items, busy) {
+function renderItems(items, busy, bundle) {
   const ul = document.getElementById("items");
   ul.replaceChildren();
   items.forEach((it, i) => {
@@ -237,7 +287,8 @@ function renderItems(items, busy) {
       a.download = "";
       a.textContent = "Guardar";
       li.append(a);
-      if (!wasSaved("item" + i)) { markSaved("item" + i); save(a.href); }
+      // con "todo en un ZIP" no se guardan los archivos sueltos: se pide el ZIP al terminar
+      if (!bundle && !wasSaved("item" + i)) { markSaved("item" + i); save(a.href); }
     }
     ul.append(li);
   });
@@ -250,7 +301,13 @@ function render(s) {
   lastState = s.state;
   currentJob = s.job || 0;
   setCancel(false);
-  renderItems(items, s.state === "running");
+  const doneCount = items.filter((i) => i.state === "done").length;
+  const zipReady = s.state === "done" && s.playlist && doneCount > 0;
+  document.getElementById("zip-btn").style.display = zipReady ? "inline-block" : "none";
+  if (zipReady && s.bundle && !wasSaved("zip")) { markSaved("zip"); save("/api/zip"); }
+  busy = s.state === "queued" || s.state === "running";
+  updateSelection();
+  renderItems(items, s.state === "running", s.bundle);
   if (s.state === "running") {
     show("running", s.playlist
       ? (items.length ? "Descargando la lista…" : "Leyendo la lista de reproducción…")
@@ -317,6 +374,7 @@ form.addEventListener("submit", (ev) => {
     url: document.getElementById("url").value,
     mode: document.getElementById("mode").value,
     playlist: document.getElementById("playlist").checked,
+    bundle: document.getElementById("bundle").checked,
   });
 });
 
@@ -341,7 +399,162 @@ async function send(body) {
 document.getElementById("retry-all").addEventListener("click", retryAll);
 document.getElementById("cancel-queued").addEventListener("click", cancelQueued);
 
-const HIST_LABELS = { done: "Completada", error: "Con error" };
+// ---- Buscador y selección múltiple ----
+let busy = false;
+let view = [];            // videos mostrados ahora: [{id, title, meta}]
+let lastPlaylists = null; // resultados de listas, para volver desde "Ver videos"
+const selected = new Set();
+
+function fmtDuration(sec) {
+  if (!sec) { return ""; }
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? h + ":" + pad(m) + ":" + pad(s) : m + ":" + pad(s);
+}
+
+function setSearchMsg(text, isError) {
+  const el = document.getElementById("search-msg");
+  el.textContent = text || "";
+  el.className = isError ? "err" : "";
+}
+
+async function lookup(url) {
+  const resp = await fetch(url);
+  let data = null;
+  try { data = await resp.json(); } catch (e) { /* respuesta sin JSON */ }
+  if (!resp.ok) {
+    throw new Error(data && typeof data.detail === "string" ? data.detail : "No se pudo consultar YouTube.");
+  }
+  return data;
+}
+
+function updateSelection() {
+  const n = selected.size;
+  document.getElementById("sel-count").textContent = n ? "(" + n + ")" : "";
+  document.getElementById("dl-selected").disabled = busy || n === 0;
+  document.getElementById("dl-zip").disabled = busy || n === 0;
+  document.getElementById("select-all").checked = view.length > 0 && n === view.length;
+  document.querySelectorAll("#result-list .needs-idle").forEach((b) => { b.disabled = busy; });
+}
+
+function resultRow(title, meta) {
+  const li = document.createElement("li");
+  const t = document.createElement("span");
+  t.className = "t";
+  t.textContent = title;
+  if (meta) {
+    const m = document.createElement("div");
+    m.className = "meta";
+    m.textContent = meta;
+    t.append(m);
+  }
+  return [li, t];
+}
+
+function showResults(title) {
+  document.getElementById("results").style.display = "block";
+  document.getElementById("results-title").textContent = title;
+  document.getElementById("result-list").replaceChildren();
+}
+
+function showVideos(title, items, canGoBack) {
+  view = items;
+  selected.clear();
+  showResults(title);
+  document.getElementById("back-btn").style.display = canGoBack ? "inline-block" : "none";
+  document.getElementById("selection-bar").style.display = items.length ? "flex" : "none";
+  const ul = document.getElementById("result-list");
+  items.forEach((v, i) => {
+    const [li, t] = resultRow(v.title, v.meta);
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.setAttribute("aria-label", "Seleccionar " + v.title);
+    cb.addEventListener("change", () => { cb.checked ? selected.add(i) : selected.delete(i); updateSelection(); });
+    li.append(cb, t);
+    ul.append(li);
+  });
+  updateSelection();
+}
+
+function showPlaylists(list) {
+  view = [];
+  selected.clear();
+  showResults("Listas encontradas");
+  document.getElementById("back-btn").style.display = "none";
+  document.getElementById("selection-bar").style.display = "none";
+  const ul = document.getElementById("result-list");
+  list.forEach((p) => {
+    const meta = [p.channel, p.count ? p.count + " videos" : ""].filter(Boolean).join(" · ");
+    const [li, t] = resultRow(p.title, meta);
+    li.append(t);
+    [
+      ["Ver videos", () => openPlaylist(p)],
+      ["Descargar", () => sendList(p.url, false)],
+      ["ZIP", () => sendList(p.url, true)],
+    ].forEach(([label, fn]) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = label; b.className = "needs-idle";
+      b.addEventListener("click", fn);
+      li.append(b);
+    });
+    ul.append(li);
+  });
+  updateSelection();
+}
+
+async function openPlaylist(p) {
+  setSearchMsg("Leyendo la lista…");
+  try {
+    const entries = await lookup("/api/playlist?" + new URLSearchParams({ url: p.url }));
+    setSearchMsg("");
+    showVideos(p.title, entries.map((e) => ({ id: e.id, title: e.title })), true);
+  } catch (e) { setSearchMsg(e.message, true); }
+}
+
+function sendList(url, bundle) {
+  send({ url: url, mode: document.getElementById("mode").value, playlist: true, bundle: bundle });
+}
+
+function downloadSelected(bundle) {
+  const videos = [...selected].sort((a, b) => a - b).map((i) => ({ id: view[i].id, title: view[i].title }));
+  if (!videos.length) { return; }
+  send({ videos: videos, mode: document.getElementById("mode").value, bundle: bundle });
+}
+
+document.getElementById("search-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const q = document.getElementById("q").value.trim();
+  if (!q) { setSearchMsg("Escribe qué buscar.", true); return; }
+  const kind = document.getElementById("kind").value;
+  const btn = document.getElementById("search-btn");
+  btn.disabled = true;
+  setSearchMsg("Buscando…");
+  try {
+    const found = await lookup("/api/search?" + new URLSearchParams({ q: q, kind: kind }));
+    setSearchMsg(found.length ? "" : "Sin resultados.");
+    if (kind === "playlist") { lastPlaylists = found; showPlaylists(found); }
+    else {
+      lastPlaylists = null;
+      showVideos("Resultados: " + q, found.map((v) => ({
+        id: v.id, title: v.title, meta: [v.channel, fmtDuration(v.duration)].filter(Boolean).join(" · "),
+      })), false);
+    }
+  } catch (e) { setSearchMsg(e.message, true); }
+  finally { btn.disabled = false; }
+});
+
+document.getElementById("select-all").addEventListener("change", (ev) => {
+  selected.clear();
+  if (ev.target.checked) { view.forEach((_, i) => selected.add(i)); }
+  document.querySelectorAll("#result-list input[type=checkbox]").forEach((cb) => { cb.checked = ev.target.checked; });
+  updateSelection();
+});
+document.getElementById("dl-selected").addEventListener("click", () => downloadSelected(false));
+document.getElementById("dl-zip").addEventListener("click", () => downloadSelected(true));
+document.getElementById("back-btn").addEventListener("click", () => { if (lastPlaylists) { showPlaylists(lastPlaylists); } });
+document.getElementById("zip-btn").addEventListener("click", () => save("/api/zip"));
+
+const HIST_LABELS ={ done: "Completada", error: "Con error" };
 
 async function loadHistory() {
   let list = [];
@@ -377,10 +590,19 @@ poll().then(() => { if (submit.disabled) start(); });
 """
 
 
+class VideoRef(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+    title: str = Field("", max_length=200)
+
+
 class DownloadRequest(BaseModel):
     url: str = Field("", max_length=2048)
     mode: Literal["video", "audio"] = "video"
     playlist: bool = False
+    # Selección de videos sueltos (p. ej. marcados en el buscador); sustituye a `url`.
+    videos: list[VideoRef] | None = Field(None, max_length=100)
+    # True: además de los archivos, la página pide todo junto en un único ZIP al terminar.
+    bundle: bool = False
 
 
 class DownloadState:
@@ -395,6 +617,7 @@ class DownloadState:
         self.file: str | None = None
         self.progress: int | None = None
         self.playlist = False
+        self.bundle = False
         self.items: list[dict] = []
         # privado: nunca se expone al cliente
         self.path: Path | None = None
@@ -414,6 +637,7 @@ class DownloadState:
                 "file": self.file,
                 "progress": self.progress,
                 "playlist": self.playlist,
+                "bundle": self.bundle,
                 "job": self.job,
                 "items": [dict(it) for it in self.items],
             }
@@ -468,8 +692,20 @@ class DownloadState:
             self.history.append(entry)
             del self.history[:-MAX_HISTORY]
 
+    def zip_sources(self) -> list[tuple[int, Path]]:
+        """Archivos listos de la descarga actual, en orden (vacío si aún hay trabajo en curso)."""
+        with self.lock:
+            if self.state in ("queued", "running"):
+                return []
+            return [(i, p) for i, p in sorted(self.item_paths.items()) if p.is_file()]
+
     def try_start(
-        self, playlist: bool = False, mode: str = "video", url: str = "", ticket: Ticket | None = None
+        self,
+        playlist: bool = False,
+        mode: str = "video",
+        url: str = "",
+        ticket: Ticket | None = None,
+        bundle: bool = False,
     ) -> tuple[bool, Path | None]:
         """Reserva la descarga (queda en cola). Devuelve (ok, directorio anterior sin recoger)."""
         with self.lock:
@@ -479,6 +715,7 @@ class DownloadState:
             self.state, self.message, self.file, self.progress = "queued", None, None, 0
             self.ticket, self.new_job = ticket, True
             self.playlist, self.items, self.mode, self.url = playlist, [], mode, url
+            self.bundle = bundle
             self.job += 1
             self.path, self.item_paths, self.item_urls, self.root = None, {}, [], None
             return True, stale
@@ -586,8 +823,17 @@ def _run(state: DownloadState, url: str, mode: str, dest: Path) -> None:
 
 
 def _run_playlist(state: DownloadState, url: str, mode: str, root: Path) -> None:
+    _run_entries(state, lambda: downloader.list_playlist(url, MAX_PLAYLIST), mode, root)
+
+
+def _run_batch(state: DownloadState, entries: list, mode: str, root: Path) -> None:
+    """Descarga una selección de videos ya conocida (sin leer ninguna lista)."""
+    _run_entries(state, lambda: entries, mode, root)
+
+
+def _run_entries(state: DownloadState, get_entries, mode: str, root: Path) -> None:
     try:
-        entries = downloader.list_playlist(url, MAX_PLAYLIST)
+        entries = get_entries()
         state.set_items(entries)
         for i, entry in enumerate(entries):
             _download_item(state, i, entry.url, mode, root)
@@ -667,6 +913,20 @@ class Sessions:
         return sid, state
 
 
+def _make_zip(sources: list[tuple[int, Path]]) -> Path:
+    """Empaqueta los archivos en un ZIP sin comprimir (MP3/MP4 ya van comprimidos)."""
+    root = sources[0][1].parent.parent
+    archive = root / f"bundle-{secrets.token_hex(6)}.zip"
+    try:
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+            for i, path in sources:
+                zf.write(path, f"{i + 1:02d} - {path.name}")
+    except OSError:
+        archive.unlink(missing_ok=True)
+        raise
+    return archive
+
+
 def client_ip(request: Request) -> str:
     """IP del cliente. Tras un proxy de confianza (TRUST_FORWARDED_FOR=1) se usa la última
     entrada de X-Forwarded-For, la que añadió el propio proxy; las anteriores las controla
@@ -710,6 +970,7 @@ def create_app() -> FastAPI:
     scheduler = Scheduler(MAX_CONCURRENT)
     limiter = SlidingWindowLimiter()
     start_lock = threading.Lock()  # hace atómico "comprobar cupos + reservar + encolar"
+    search_slots = threading.BoundedSemaphore(MAX_SEARCHES)
     ip_jobs: dict[str, int] = {}  # descargas en cola o en curso por IP (todas sus sesiones)
 
     def release_ip(ip: str) -> None:
@@ -770,13 +1031,27 @@ def create_app() -> FastAPI:
     @app.post("/api/downloads", status_code=202)
     def create_download(req: DownloadRequest, request: Request) -> JSONResponse:
         state: DownloadState = request.state.dl
-        raw_url = req.url.strip()
-        try:
-            if not raw_url:
-                raise InvalidURLError("La URL es obligatoria.")
-            url = validate_playlist_url(raw_url) if req.playlist else validate_url(raw_url)
-        except SilentDownloadError as exc:
-            return JSONResponse({"detail": str(exc)}, status_code=422)
+        batch: list[downloader.PlaylistEntry] | None = None
+        if req.videos is not None:
+            if not req.videos:
+                return JSONResponse({"detail": "Selecciona al menos un video."}, status_code=422)
+            seen: set[str] = set()
+            batch = [
+                downloader.PlaylistEntry(v.id, v.title.strip() or v.id)
+                for v in req.videos
+                if not (v.id in seen or seen.add(v.id))
+            ]
+            raw_url = f"Selección de {len(batch)} video(s)"
+            url = raw_url
+        else:
+            raw_url = req.url.strip()
+            try:
+                if not raw_url:
+                    raise InvalidURLError("La URL es obligatoria.")
+                url = validate_playlist_url(raw_url) if req.playlist else validate_url(raw_url)
+            except SilentDownloadError as exc:
+                return JSONResponse({"detail": str(exc)}, status_code=422)
+        is_list = req.playlist or batch is not None
         ip = client_ip(request)
         ticket = Ticket()
         with start_lock:
@@ -789,7 +1064,7 @@ def create_app() -> FastAPI:
                 return _too_many("Ya tienes demasiadas descargas activas desde tu conexión.", 30)
             if scheduler.waiting() >= MAX_QUEUE:
                 return _too_many("La cola de espera está llena.", 30, status_code=503)
-            started, stale = state.try_start(req.playlist, req.mode, raw_url, ticket)
+            started, stale = state.try_start(is_list, req.mode, raw_url, ticket, req.bundle and is_list)
             if started:
                 scheduler.enqueue(ticket)
                 ip_jobs[ip] = ip_jobs.get(ip, 0) + 1
@@ -799,10 +1074,13 @@ def create_app() -> FastAPI:
             shutil.rmtree(stale, ignore_errors=True)
         dest = Path(tempfile.mkdtemp(prefix="silent-download-"))
         state.set_root(dest)
-        target = _run_playlist if req.playlist else _run
+        if batch is not None:
+            target, payload = _run_batch, batch
+        else:
+            target, payload = (_run_playlist if req.playlist else _run), url
         threading.Thread(
             target=_worker,
-            args=(state, scheduler, ticket, lambda: release_ip(ip), target, state, url, req.mode, dest),
+            args=(state, scheduler, ticket, lambda: release_ip(ip), target, state, payload, req.mode, dest),
             daemon=True,
         ).start()
         return JSONResponse({"state": "queued"}, status_code=202)
@@ -844,6 +1122,69 @@ def create_app() -> FastAPI:
             daemon=True,
         ).start()
         return JSONResponse({"state": "queued"}, status_code=202)
+
+    def youtube_lookup(request: Request, work):
+        """Ejecuta una consulta a YouTube con límite propio por IP y de consultas simultáneas."""
+        wait = limiter.hit("search:" + client_ip(request), SEARCH_RATE_MAX, RATE_WINDOW)
+        if wait:
+            return _too_many("Demasiadas búsquedas.", wait)
+        if not search_slots.acquire(blocking=False):
+            return _too_many("Hay demasiadas búsquedas en curso.", 5, status_code=503)
+        try:
+            return JSONResponse(work())
+        except SilentDownloadError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=502)
+        except Exception:  # noqa: BLE001 - nunca exponer trazas al cliente
+            log.exception("Fallo inesperado al consultar YouTube")
+            return JSONResponse({"detail": GENERIC_ERROR}, status_code=502)
+        finally:
+            search_slots.release()
+
+    @app.get("/api/search")
+    def search_youtube(request: Request, q: str = "", kind: Literal["video", "playlist"] = "video"):
+        query = " ".join(q.split())
+        if not query or len(query) > MAX_QUERY or not query.isprintable():
+            return JSONResponse(
+                {"detail": f"Escribe qué buscar (máximo {MAX_QUERY} caracteres)."}, status_code=422
+            )
+
+        def work() -> list[dict]:
+            found = downloader.search(query, kind, MAX_SEARCH_RESULTS)
+            return [
+                {"kind": r.kind, "id": r.id, "title": r.title, "channel": r.channel,
+                 "duration": r.duration, "count": r.count, "url": r.url}
+                for r in found
+            ]
+
+        return youtube_lookup(request, work)
+
+    @app.get("/api/playlist")
+    def playlist_videos(request: Request, url: str = Query("", max_length=2048)):
+        try:
+            clean = validate_playlist_url(url.strip())
+        except SilentDownloadError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=422)
+        return youtube_lookup(
+            request,
+            lambda: [{"id": e.id, "title": e.title} for e in downloader.list_playlist(clean, MAX_PLAYLIST)],
+        )
+
+    @app.get("/api/zip")
+    def get_zip(request: Request):
+        sources = request.state.dl.zip_sources()
+        if not sources:
+            return JSONResponse({"detail": "No hay archivos listos para empaquetar."}, status_code=404)
+        try:
+            archive = _make_zip(sources)
+        except OSError:
+            log.exception("No se pudo crear el ZIP")
+            return JSONResponse({"detail": GENERIC_ERROR}, status_code=500)
+        return FileResponse(
+            archive,
+            filename="silent-download.zip",
+            media_type="application/zip",
+            background=BackgroundTask(archive.unlink, missing_ok=True),
+        )
 
     @app.get("/api/file")
     def get_file(request: Request):

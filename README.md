@@ -60,6 +60,10 @@ silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
   - Cuerpo máximo 16 KB y URL máxima 2048 caracteres.
   - Detrás de un proxy (Coolify) la IP real viene de `X-Forwarded-For`: la imagen define `TRUST_FORWARDED_FOR=1` y se usa la **última** entrada (la que añade el proxy). Sin proxy, no actives esa variable: el encabezado sería falsificable.
   - Los contadores están en memoria: se reinician con el servidor y no se comparten entre varias réplicas.
+- Buscador: busca **videos** o **listas de reproducción** en YouTube (`/api/search`, hasta 15 resultados). En videos se marcan uno o varios (o «Seleccionar todo») y se pulsa «Descargar seleccionados» (archivos sueltos) o «Todo en un ZIP». En listas, cada resultado permite «Ver videos» (elegir solo algunos), «Descargar» la lista completa o «ZIP». La selección usa el mismo flujo que una lista: cola, % por video, reintentos e historial. También se puede pegar una URL y marcar «Juntar todo en un único ZIP».
+  - El ZIP (`/api/zip`) se arma al pedirlo con los videos que sí terminaron, numerados (`01 - …`), sin recomprimir; se borra tras enviarse. Los archivos sueltos siguen disponibles hasta la siguiente descarga.
+  - Las búsquedas y lecturas de lista consultan a YouTube: máximo `SEARCH_RATE_MAX` (10) por IP y minuto y `MAX_SEARCHES` (2) a la vez en todo el servidor.
+  - El filtro de «Listas» usa el buscador web de YouTube a través de yt-dlp, que puede cambiar sin aviso; si deja de devolver listas, la búsqueda de videos y pegar la URL de la lista siguen funcionando.
 - Tema día / noche / sistema (botón arriba a la derecha; se recuerda en el navegador). Los tokens de color están en `src/silent_download/theme.py` y se sirven en `/theme.css`.
 - Listas de reproducción: marca «Es una lista de reproducción» y pega una URL con `list=`. Se muestra cada video con su estado (En espera / Descargando / Listo / Error) y un enlace «Guardar»; un video que falla no detiene los demás. Máximo 100 videos por lista. Los archivos quedan disponibles (`/api/file/{n}`) hasta que se inicia otra descarga.
 

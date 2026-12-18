@@ -1,8 +1,10 @@
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 import yt_dlp
 from yt_dlp.utils import DownloadError as YtDlpError
@@ -120,3 +122,65 @@ def list_playlist(url: str, limit: int) -> list[PlaylistEntry]:
     if not entries:
         raise DownloadError("La lista de reproducción está vacía o no es accesible.")
     return entries[:limit]
+
+
+SearchKind = Literal["video", "playlist"]
+PLAYLIST_ID = re.compile(r"(PL|OL|FL)[\w-]{10,64}")
+# Filtro "Listas de reproducción" del buscador de YouTube.
+PLAYLIST_FILTER = "EgIQAw%3D%3D"
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    kind: SearchKind
+    id: str
+    title: str
+    channel: str | None
+    duration: int | None  # segundos; None en listas o si YouTube no lo informa
+    count: int | None  # videos de la lista, si se conoce
+
+    @property
+    def url(self) -> str:
+        if self.kind == "playlist":
+            return f"https://www.youtube.com/playlist?list={self.id}"
+        return f"https://www.youtube.com/watch?v={self.id}"
+
+
+def search(query: str, kind: SearchKind, limit: int) -> list[SearchResult]:
+    """Busca videos o listas de reproducción en YouTube sin descargar nada."""
+    opts: dict = {
+        "extract_flat": True,
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "socket_timeout": 10,
+    }
+    if kind == "playlist":
+        target = f"https://www.youtube.com/results?search_query={quote(query)}&sp={PLAYLIST_FILTER}"
+        opts["playlistend"] = limit * 2  # el buscador mezcla canales y videos con las listas
+    else:
+        target = f"ytsearch{limit}:{query}"
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(target, download=False)
+    except YtDlpError as exc:
+        raise DownloadError(f"No se pudo buscar en YouTube: {exc}") from exc
+    results: list[SearchResult] = []
+    for e in (info or {}).get("entries") or []:
+        if not e:
+            continue
+        vid = e.get("id") or ""
+        channel = e.get("channel") or e.get("uploader")
+        if kind == "video" and len(vid) == 11:
+            duration = e.get("duration")
+            results.append(
+                SearchResult("video", vid, e.get("title") or vid, channel,
+                             int(duration) if duration else None, None)
+            )
+        elif kind == "playlist" and PLAYLIST_ID.fullmatch(vid):
+            count = e.get("playlist_count") or e.get("n_entries")
+            results.append(
+                SearchResult("playlist", vid, e.get("title") or vid, channel, None,
+                             int(count) if count else None)
+            )
+    return results[:limit]

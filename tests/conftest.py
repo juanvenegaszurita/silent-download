@@ -12,3 +12,4 @@ def relaxed_limits(monkeypatch):
     monkeypatch.setattr(web, "API_RATE_MAX", 10**9)
     monkeypatch.setattr(web, "POST_RATE_MAX", 10**9)
     monkeypatch.setattr(web, "MAX_JOBS_PER_IP", 10**6)
+    monkeypatch.setattr(web, "SEARCH_RATE_MAX", 10**9)
