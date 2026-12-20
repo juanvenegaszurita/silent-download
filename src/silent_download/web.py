@@ -94,6 +94,9 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   .row.between { justify-content: space-between; flex-wrap: wrap; margin-top: 1rem; }
   .row select { width: auto; } .row button { margin: 0; }
   button.primary { color: rgb(var(--c-on-primary)); background: var(--color-primary); border-color: var(--color-primary); }
+  #folder-options { margin-top: .6rem; } #folder-options .row { margin-bottom: .4rem; flex-wrap: wrap; }
+  #folder-name { font-weight: 600; overflow-wrap: anywhere; }
+  #folder-msg { margin-top: .4rem; color: var(--color-text-muted); } #folder-msg.err { color: rgb(var(--c-error)); }
   #search-msg { margin-top: .6rem; color: var(--color-text-muted); }
   #search-msg.err { color: rgb(var(--c-error)); }
   #result-list { list-style: none; padding: 0; margin: .5rem 0 0; max-height: 22rem; overflow-y: auto; }
@@ -133,6 +136,25 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <option value="video">Video (MP4)</option>
     <option value="audio">Audio (MP3)</option>
   </select>
+  <div id="folder-box" style="display:none">
+    <label>Guardar en</label>
+    <label class="check"><input type="radio" name="dest" value="device" checked> Descarga normal del navegador</label>
+    <label class="check"><input type="radio" name="dest" value="folder" id="dest-folder"> Una carpeta de mi equipo</label>
+    <div id="folder-options" style="display:none">
+      <div class="row">
+        <span id="folder-name"></span>
+        <button type="button" id="folder-pick">Elegir carpeta</button>
+        <button type="button" id="folder-grant" style="display:none">Permitir acceso</button>
+        <button type="button" id="folder-forget" style="display:none">Olvidar</button>
+      </div>
+      <small>Cada archivo se guarda directamente en esa carpeta. Si eliges la carpeta de
+      <em>Google Drive para escritorio</em>, se sube a tu Drive solo. La página solo escribe en la carpeta
+      que elijas; el navegador te pedirá permiso.</small>
+    </div>
+    <div id="folder-msg" role="status" aria-live="polite"></div>
+  </div>
+  <small id="folder-unsupported" style="display:none">Elegir una carpeta solo está disponible en Chrome o
+  Edge con HTTPS. En este navegador los archivos van a la carpeta de descargas (puedes cambiarla en sus ajustes).</small>
 </div>
 <section class="card" id="search-section">
   <form id="search-form">
@@ -180,7 +202,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <ul id="history-list"></ul>
 </section>
 <p class="legal">Usa la herramienta solo con contenido propio o que tengas derecho a descargar,
-y respeta los términos de servicio de YouTube. Los archivos se descargan en tu equipo.</p>
+y respeta los términos de servicio de YouTube. Los archivos se guardan en tu equipo (en la carpeta de descargas o en la que elijas).</p>
 <script>
 const form = document.getElementById("form");
 const box = document.getElementById("status");
@@ -229,13 +251,151 @@ function show(kind, text) {
   box.style.display = "block";
 }
 
-function save(href) {
+function browserSave(href) {
   const a = document.createElement("a");
   a.href = href;
   a.download = "";
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+// ---- Guardar en una carpeta elegida (File System Access API: Chrome/Edge con HTTPS) ----
+const folderSupported = "showDirectoryPicker" in window && window.isSecureContext;
+let folder = null;  // FileSystemDirectoryHandle elegido (se recuerda en IndexedDB)
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("silent-download", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("kv");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function dbGet(key) {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const r = db.transaction("kv").objectStore("kv").get(key);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  } catch (e) { return undefined; }
+}
+
+async function dbSet(key, value) {
+  try {
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const store = db.transaction("kv", "readwrite").objectStore("kv");
+      const r = value === undefined ? store.delete(key) : store.put(value, key);
+      r.onsuccess = () => resolve();
+      r.onerror = () => reject(r.error);
+    });
+  } catch (e) { /* sin almacenamiento: la carpeta solo vale en esta visita */ }
+}
+
+function folderMode() { return folderSupported && document.getElementById("dest-folder").checked; }
+
+async function folderReady() {
+  if (!folderMode() || !folder) { return false; }
+  try { return (await folder.queryPermission({ mode: "readwrite" })) === "granted"; }
+  catch (e) { return false; }
+}
+
+function folderNotice(text, isError) {
+  const el = document.getElementById("folder-msg");
+  el.textContent = text || "";
+  el.className = isError ? "err" : "";
+}
+
+async function updateFolderUi() {
+  document.getElementById("folder-box").style.display = folderSupported ? "block" : "none";
+  document.getElementById("folder-unsupported").style.display = folderSupported ? "none" : "block";
+  document.getElementById("folder-options").style.display = folderMode() ? "block" : "none";
+  document.getElementById("folder-name").textContent = folder ? "📁 " + folder.name : "Ninguna carpeta elegida";
+  const granted = await folderReady();
+  document.getElementById("folder-grant").style.display = folder && !granted ? "inline-block" : "none";
+  document.getElementById("folder-forget").style.display = folder ? "inline-block" : "none";
+  document.getElementById("folder-pick").textContent = folder ? "Cambiar carpeta" : "Elegir carpeta";
+}
+
+async function pickFolder() {
+  try {
+    folder = await window.showDirectoryPicker({ id: "silent-download", mode: "readwrite" });
+    await dbSet("folder", folder);
+    folderNotice("");
+  } catch (e) {
+    if (e.name !== "AbortError") { folderNotice("No se pudo elegir la carpeta: " + e.message, true); }
+  }
+  await updateFolderUi();
+}
+
+async function grantFolder() {
+  try { await folder.requestPermission({ mode: "readwrite" }); } catch (e) { /* se verá en la interfaz */ }
+  await updateFolderUi();
+}
+
+async function forgetFolder() {
+  folder = null;
+  await dbSet("folder", undefined);
+  folderNotice("");
+  await updateFolderUi();
+}
+
+function headerFilename(cd) {
+  if (!cd) { return ""; }
+  const star = cd.toLowerCase().indexOf("filename*=");
+  if (star >= 0) {
+    const parts = cd.slice(star + 10).split(";")[0].trim().split("'");  // codificación'idioma'valor
+    try { return decodeURIComponent(parts.slice(2).join("'")); } catch (e) { /* prueba el nombre simple */ }
+  }
+  const plain = cd.indexOf("filename=");
+  return plain >= 0 ? cd.slice(plain + 9).split(";")[0].trim().replace(/^"|"$/g, "") : "";
+}
+
+async function uniqueName(raw) {
+  const bad = '/:*?"<>|' + String.fromCharCode(92);
+  let clean = Array.from(raw || "").map((ch) => (ch.charCodeAt(0) < 32 || bad.includes(ch) ? "_" : ch)).join("");
+  while (clean.startsWith(".")) { clean = clean.slice(1); }
+  clean = clean.trim().slice(0, 200) || "descarga";
+  const dot = clean.lastIndexOf(".");
+  const stem = dot > 0 ? clean.slice(0, dot) : clean;
+  const ext = dot > 0 ? clean.slice(dot) : "";
+  for (let n = 0; n < 100; n++) {
+    const candidate = n ? stem + " (" + n + ")" + ext : clean;  // nunca pisa un archivo existente
+    try { await folder.getFileHandle(candidate); }
+    catch (e) { if (e.name === "NotFoundError") { return candidate; } throw e; }
+  }
+  throw new Error("hay demasiados archivos con el mismo nombre");
+}
+
+async function saveToFolder(href) {
+  const url = new URL(href, location.href);
+  if (url.pathname === "/api/file") { url.searchParams.set("keep", "1"); }  // conservarlo por si falla
+  const resp = await fetch(url);
+  if (!resp.ok) { throw new Error("el servidor ya no tiene el archivo"); }
+  const name = await uniqueName(headerFilename(resp.headers.get("content-disposition")));
+  const handle = await folder.getFileHandle(name, { create: true });
+  try { await resp.body.pipeTo(await handle.createWritable()); }  // se confirma al cerrar: sin archivos a medias
+  catch (e) { try { await folder.removeEntry(name); } catch (_) { /* ya no existe */ } throw e; }
+  return name;
+}
+
+async function save(href) {
+  if (!folderMode()) { browserSave(href); return; }
+  if (!(await folderReady())) {
+    folderNotice("Sin acceso a la carpeta elegida: se usó la descarga normal del navegador.", true);
+    browserSave(href);
+    return;
+  }
+  try {
+    const name = await saveToFolder(href);
+    folderNotice("Guardado en «" + folder.name + "»: " + name, false);
+  } catch (e) {
+    folderNotice("No se pudo guardar en la carpeta (" + (e.message || e) + "). Usa «Guardar» o el ZIP.", true);
+  }
 }
 
 async function retryItem(i) {
@@ -296,9 +456,8 @@ function renderItems(items, busy, bundle) {
 
 function render(s) {
   const items = s.items || [];
-  const finished = s.state === "done" || s.state === "error" || s.state === "idle";
-  if (finished && lastState === "running") { loadHistory(); }
-  lastState = s.state;
+  // al ver por primera vez una descarga terminada se refresca el historial (puede acabar entre dos sondeos)
+  if ((s.state === "done" || s.state === "error") && s.job !== historyJob) { historyJob = s.job; loadHistory(); }
   currentJob = s.job || 0;
   setCancel(false);
   const doneCount = items.filter((i) => i.state === "done").length;
@@ -324,6 +483,11 @@ function render(s) {
     setCancel(!items.length);  // los reintentos de un video de la lista no se cancelan
   } else if (s.state === "done") {
     show("done", s.playlist ? s.message : "Descarga completada: " + s.file);
+    if (!s.playlist && s.file && folderMode()) {  // en modo carpeta el archivo se conserva: se puede repetir
+      const again = document.createElement("a");
+      again.href = "/api/file?keep=1"; again.download = ""; again.textContent = "Descargar de nuevo";
+      box.append(" ", again);
+    }
     submit.disabled = false; stop(); bar(null); setRetry(false);
     if (!s.playlist && s.file && !wasSaved("single")) { markSaved("single"); save("/api/file"); }
   } else if (s.state === "error") {
@@ -581,9 +745,27 @@ async function loadHistory() {
   });
 }
 
-let lastState = null;
+let historyJob = 0;  // última descarga terminada cuyo historial ya se cargó
 loadHistory();
-poll().then(() => { if (submit.disabled) start(); });
+async function initFolder() {
+  if (folderSupported) {
+    try { document.getElementById("dest-folder").checked = localStorage.getItem("dest") === "folder"; }
+    catch (e) { /* sin almacenamiento: descarga normal */ }
+    folder = (await dbGet("folder")) || null;
+  }
+  await updateFolderUi();
+}
+
+document.querySelectorAll("input[name=dest]").forEach((r) => r.addEventListener("change", () => {
+  try { localStorage.setItem("dest", folderMode() ? "folder" : "device"); } catch (e) { /* sin almacenamiento */ }
+  updateFolderUi();
+}));
+document.getElementById("folder-pick").addEventListener("click", pickFolder);
+document.getElementById("folder-grant").addEventListener("click", grantFolder);
+document.getElementById("folder-forget").addEventListener("click", forgetFolder);
+
+// la carpeta se restaura antes del primer sondeo: si hay algo por guardar, ya se sabe dónde
+initFolder().then(poll).then(() => { if (submit.disabled) start(); });
 </script>
 </body>
 </html>
@@ -776,6 +958,11 @@ class DownloadState:
                 self.root = None
             return path
 
+    def peek_file(self) -> Path | None:
+        """Ruta del video suelto ya descargado, sin consumirlo ni cambiar el estado."""
+        with self.lock:
+            return self.path if self.state == "done" else None
+
     def set_items(self, entries: list[downloader.PlaylistEntry]) -> None:
         with self.lock:
             self.items = [
@@ -967,6 +1154,7 @@ def _too_many(detail: str, wait: float, status_code: int = 429) -> JSONResponse:
 def create_app() -> FastAPI:
     app = FastAPI(title="Silent Download", docs_url=None, redoc_url=None, openapi_url=None)
     sessions = Sessions()
+    app.state.sessions = sessions  # solo lectura; lo usan las pruebas
     scheduler = Scheduler(MAX_CONCURRENT)
     limiter = SlidingWindowLimiter()
     start_lock = threading.Lock()  # hace atómico "comprobar cupos + reservar + encolar"
@@ -1187,10 +1375,15 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/api/file")
-    def get_file(request: Request):
-        path = request.state.dl.take_file()
+    def get_file(request: Request, keep: bool = False):
+        state: DownloadState = request.state.dl
+        # keep=1: el archivo se conserva (como los de una lista) hasta la siguiente descarga;
+        # lo usa la página al guardar en una carpeta elegida, para poder reintentar si falla.
+        path = state.peek_file() if keep else state.take_file()
         if path is None or not path.is_file():
             return JSONResponse({"detail": "No hay ningún archivo listo para descargar."}, status_code=404)
+        if keep:
+            return FileResponse(path, filename=path.name)
         return FileResponse(
             path,
             filename=path.name,
