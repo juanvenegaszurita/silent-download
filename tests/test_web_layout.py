@@ -89,7 +89,7 @@ def test_each_feature_lives_in_its_tab():
     for ident in ("form", "status", "items", "history-list", "folder-box", "zip-btn", "retry-all"):
         assert f'id="{ident}"' in sections["descargas"], ident
     # lo que es global no depende de la pestaña activa: reproductor, formato, menú y aviso
-    for ident in ("player-card", "audio", "mode", "add-menu", "toast"):
+    for ident in ("player-card", "mode", "add-menu", "toast"):
         assert all(f'id="{ident}"' not in sections[t] for t in TABS), ident
         assert f'id="{ident}"' in html
 

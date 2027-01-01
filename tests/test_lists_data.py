@@ -41,7 +41,7 @@ def test_lists_data_layer_with_node():
 def test_page_has_lists_section_and_add_controls():
     html = page_source()
     for marker in ('id="lists-section"', 'id="list-new"', 'id="list-create"', 'id="add-menu"', 'id="add-selected"',
-                   'id="player-add"', 'id="list-play-video"', 'id="list-play-audio"', 'id="list-rename"',
+                   'id="player-add"', 'id="list-play-video"', 'id="list-rename"',
                    'id="list-delete"', 'id="list-tracks"', "openAddMenu", "＋ Lista", "Crear y añadir"):
         assert marker in html
 

@@ -12,7 +12,6 @@ navegador de quien los pidió (se guardan en su equipo). No tiene autenticación
 import logging
 import math
 import os
-import re
 import secrets
 import shutil
 import tempfile
@@ -24,11 +23,11 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from silent_download import downloader, stream
+from silent_download import downloader
 from silent_download.errors import InvalidURLError, SilentDownloadError
 from silent_download.limits import Scheduler, SlidingWindowLimiter, Ticket
 from silent_download.theme import THEME_CSS
@@ -50,11 +49,7 @@ MAX_SEARCH_RESULTS = 15
 MAX_QUERY = 100  # caracteres de una búsqueda
 SEARCH_RATE_MAX = 10  # búsquedas / lecturas de lista por IP y ventana (consultan YouTube)
 MAX_SEARCHES = 2  # consultas a YouTube simultáneas en todo el servidor
-MAX_STREAMS = 6  # audios reproduciéndose a la vez en todo el servidor (consumen ancho de banda)
-MAX_STREAMS_PER_IP = 3  # un salto en la barra de tiempo abre una conexión nueva antes de cerrar la vieja
-STREAM_LEASE = 1200  # segundos máximos por conexión; el navegador pide el resto con otra petición
-AUDIO_RATE_MAX = 30  # peticiones de audio por IP y ventana (cada salto de reproducción cuenta)
-VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
 SESSION_COOKIE = "sd_session"
 NO_SESSION_PATHS = {"/health", "/theme.css"}
 
@@ -103,10 +98,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   .format { display: flex; align-items: center; gap: .4rem; padding-bottom: .4rem; }
   .format label { margin: 0; font-size: .9rem; } .format select { width: auto; padding: .35rem .5rem; }
   .panel > .card:first-child { margin-top: 1rem; }
-  #player-card[data-mode=audio]:not([data-compact]) { position: sticky; top: var(--tabbar-h, 3.2rem); z-index: 14; }
   #current, #history { scroll-margin-top: calc(var(--tabbar-h, 3rem) + .6rem); }
   .row.actions { flex-wrap: wrap; } .row.actions button { margin-top: .6rem; }
-  #player-card[data-mode=audio] > small { display: none; }  /* la ayuda solo sirve con el video */
   @media (max-width: 30rem) {
     .tabs button[role=tab] { padding: .55rem .6rem; font-size: .9rem; }
     #player-card button { padding: .25rem .5rem; font-size: .85rem; }
@@ -153,14 +146,14 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
            background: var(--color-primary); color: rgb(var(--c-on-primary)); padding: .6rem 1rem; border-radius: .5rem;
            box-shadow: var(--shadow-2); }
   #toast.err { background: rgb(var(--c-error)); color: rgb(var(--c-on-error)); }
-  #audio-bar { margin-top: .6rem; } #audio-bar audio { width: 100%; }
-  /* YouTube exige un reproductor visible de al menos 200×200 px: por eso "compacto" no es "oculto" */
-  #compact-frame iframe { width: min(100%, 356px); height: 200px; border: 0; border-radius: .4rem; background: #000; display: block; }
-  #audio-bar .row.between { margin-top: .4rem; } #audio-bar button { padding: .25rem .7rem; }
-  #audio-track { overflow-wrap: anywhere; }
-  #audio-msg { margin-top: .4rem; color: var(--color-text-muted); } #audio-msg.err { color: rgb(var(--c-error)); }
-  #player-card button[aria-pressed=true] { background: var(--color-primary); color: rgb(var(--c-on-primary)); border-color: var(--color-primary); }
-  #player-frame iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: .4rem; margin: .6rem 0; background: #000; }
+
+  /* Tamaño del video: lo fija el control deslizante entre el mínimo de YouTube (200 px de alto, 16:9) y el ancho disponible */
+  #player-frame iframe { display: block; margin: .6rem auto; max-width: 100%; min-width: 200px; min-height: 200px;
+                         border: 0; border-radius: .4rem; background: #000; }
+  .size-control { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
+  .size-control label { margin: 0; font-size: .9rem; } .size-control .lim { color: var(--color-text-muted); font-size: .8rem; }
+  .size-control input[type=range] { flex: 1; min-width: 8rem; accent-color: var(--color-primary); }
+  .size-control output { min-width: 7.5rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--color-text-muted); font-size: .85rem; }
   #result-list button.view { padding: .2rem .6rem; }
   #search-msg { margin-top: .6rem; color: var(--color-text-muted); }
   #search-msg.err { color: rgb(var(--c-error)); }
@@ -215,29 +208,21 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <div class="row between">
     <strong id="player-title"></strong>
     <span>
-      <button type="button" id="mode-video" aria-pressed="true">▶ Video</button>
-      <button type="button" id="mode-audio" aria-pressed="false">🎧 Solo audio</button>
       <button type="button" id="player-add">＋ Lista</button>
       <button type="button" id="player-download" class="primary needs-idle">Descargar</button>
       <a id="player-open" href="#" target="_blank" rel="noopener noreferrer">Abrir en YouTube</a>
       <button type="button" id="player-close" aria-label="Cerrar el reproductor">✕</button>
     </span>
   </div>
-  <div id="player-frame"></div>
-  <div id="audio-bar" style="display:none">
-    <audio id="audio" controls preload="none"></audio>
-    <div id="compact-frame" style="display:none"></div>
-    <div class="row between">
-      <span id="audio-track"></span>
-      <span>
-        <button type="button" id="audio-prev">⏮ Anterior</button>
-        <button type="button" id="audio-next">Siguiente ⏭</button>
-      </span>
-    </div>
-    <div id="audio-msg" role="status" aria-live="polite"></div>
+  <div class="size-control">
+    <label for="player-size">Tamaño</label>
+    <span class="lim">Pequeño</span>
+    <input type="range" id="player-size" min="0" max="100" step="1" value="100">
+    <span class="lim">Grande</span>
+    <output id="player-size-label" for="player-size"></output>
   </div>
-  <small>El video usa el reproductor de YouTube, que se carga desde sus servidores al pulsar «▶ Ver». En «Solo
-  audio» el servidor te reenvía únicamente el sonido (sin imagen). Si un video no se reproduce, ábrelo en YouTube.</small>
+  <div id="player-frame"></div>
+  <small>El reproductor es el de YouTube y se carga desde sus servidores al pulsar «▶ Ver». Algunos videos bloquean su reproducción fuera de YouTube (lo decide su autor o el dueño de los derechos): en ese caso usa «Abrir en YouTube».</small>
 </section>
 <main>
 <section class="panel" role="tabpanel" id="tab-buscar" aria-labelledby="tab-btn-buscar">
@@ -301,7 +286,6 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     </form>
     <div class="row">
       <button type="button" id="list-play-video" class="primary">▶ Reproducir video</button>
-      <button type="button" id="list-play-audio" class="primary">🎧 Reproducir audio</button>
       <button type="button" id="list-download" class="needs-idle">Descargar</button>
     </div>
     <small>La lista suena seguida, sin detenerse, hasta el final. Se guarda en este navegador.</small>
@@ -318,7 +302,6 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <label class="check"><input type="checkbox" id="bundle" name="bundle"> Juntar todo en un único ZIP (listas)</label>
   <button type="submit" id="submit">Descargar</button>
   <button type="button" id="view-url">▶ Ver</button>
-  <button type="button" id="listen-url">🎧 Escuchar</button>
 </form>
 <section class="card" id="current">
   <h2>Descarga actual</h2>
@@ -833,16 +816,12 @@ function showVideos(title, items, canGoBack) {
     const watch = document.createElement("button");
     watch.type = "button"; watch.textContent = "▶ Ver"; watch.className = "view";
     watch.addEventListener("click", () => play({ id: v.id }, v.title));
-    const listen = document.createElement("button");
-    listen.type = "button"; listen.textContent = "🎧"; listen.className = "view";
-    listen.title = "Escuchar solo el audio"; listen.setAttribute("aria-label", "Escuchar solo el audio de " + v.title);
-    listen.addEventListener("click", () => playAudioQueue(view, i));  // y sigue con los siguientes de la lista
     const add = document.createElement("button");
     add.type = "button"; add.textContent = "＋ Lista"; add.className = "view";
     add.title = "Guardar en una lista de reproducción";
     add.setAttribute("aria-label", "Añadir a una lista de reproducción: " + v.title);
     add.addEventListener("click", () => openAddMenu(add, () => [trackOf(v)]));
-    li.append(cb, t, watch, listen, add);
+    li.append(cb, t, watch, add);
     ul.append(li);
   });
   updateSelection();
@@ -861,13 +840,12 @@ function showPlaylists(list) {
     li.append(t);
     [
       ["▶ Ver", () => play({ list: p.id }, p.title)],
-      ["🎧 Escuchar", () => listenPlaylist(p.url)],
       ["Ver videos", () => openPlaylist(p)],
       ["Descargar", () => sendList(p.url, false)],
       ["ZIP", () => sendList(p.url, true)],
     ].forEach(([label, fn]) => {
       const b = document.createElement("button");
-      b.type = "button"; b.textContent = label; b.className = label.startsWith("▶") || label.startsWith("🎧") ? "view" : "needs-idle";
+      b.type = "button"; b.textContent = label; b.className = label.startsWith("▶") ? "view" : "needs-idle";
       b.addEventListener("click", fn);
       li.append(b);
     });
@@ -1042,218 +1020,68 @@ function watchUrl(target) {
     : "https://www.youtube.com/playlist?" + new URLSearchParams({ list: target.list });
 }
 
+// ---- Tamaño del video (del mínimo que permite YouTube al ancho disponible) ----
+// <player-size>
+const PLAYER_MIN_W = 356;  // 16:9 con 200 px de alto: YouTube exige un reproductor de al menos 200×200
+const PLAYER_MIN_H = 200;
+const PLAYER_ABS_MIN = 200;
+
+function clampPos(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 100;
+}
+
+// pos 0 = el más pequeño permitido, 100 = el más grande (todo el ancho disponible)
+function playerWidth(pos, avail) {
+  const max = Math.max(Math.floor(avail), PLAYER_ABS_MIN);
+  const min = Math.min(PLAYER_MIN_W, max);
+  return Math.round(min + (max - min) * clampPos(pos) / 100);
+}
+
+function playerHeight(width) { return Math.max(PLAYER_MIN_H, Math.round(width * 9 / 16)); }
+// </player-size>
+
+const SIZE_KEY = "sd.playerSize";
+const sizeInput = document.getElementById("player-size");
+try { sizeInput.value = String(clampPos(localStorage.getItem(SIZE_KEY) === null ? 100 : localStorage.getItem(SIZE_KEY))); }
+catch (e) { /* sin almacenamiento: tamaño máximo */ }
+
+function applyPlayerSize() {
+  const avail = document.getElementById("player-frame").clientWidth;
+  const pos = clampPos(sizeInput.value);
+  if (avail > 0) {  // oculto (0 px) no se puede medir: se aplicará al mostrarlo
+    const w = playerWidth(pos, avail);
+    const h = playerHeight(w);
+    const frame = document.querySelector("#player-frame iframe");
+    if (frame) { frame.style.width = w + "px"; frame.style.height = h + "px"; }
+    sizeInput.disabled = avail <= PLAYER_MIN_W;  // sin margen entre mínimo y máximo (pantalla estrecha)
+    const text = w + " × " + h + " px"
+      + (sizeInput.disabled ? " (ancho de la pantalla)" : pos === 0 ? " (mínimo)" : pos === 100 ? " (máximo)" : "");
+    document.getElementById("player-size-label").textContent = text;
+    sizeInput.setAttribute("aria-valuetext", text);
+  }
+}
+
+sizeInput.addEventListener("input", () => {
+  try { localStorage.setItem(SIZE_KEY, String(clampPos(sizeInput.value))); } catch (e) { /* sin almacenamiento */ }
+  applyPlayerSize();
+});
+window.addEventListener("resize", applyPlayerSize);  // el «máximo» sigue al ancho de la ventana
+
 function closePlayer() {
   playing = null;
-  stopAudio();
   document.getElementById("player-frame").replaceChildren();  // quitar el iframe detiene la reproducción
   document.getElementById("player-card").style.display = "none";
 }
-
-// ---- Solo audio: el servidor reenvía únicamente el sonido (/api/audio/ID) al <audio> ----
-let audioQueue = [];
-let audioIndex = -1;
-const audioEl = document.getElementById("audio");
-
-function audioMsg(text, isError) {
-  const el = document.getElementById("audio-msg");
-  el.textContent = text || "";
-  el.className = isError ? "err" : "";
-}
-
-function setModeButtons(mode) {
-  document.getElementById("mode-video").setAttribute("aria-pressed", String(mode === "video"));
-  document.getElementById("mode-audio").setAttribute("aria-pressed", String(mode === "audio"));
-  document.getElementById("player-card").dataset.mode = mode;  // en audio el reproductor queda fijo al navegar
-}
-
-// ---- Híbrido: si el servidor no puede enviar el audio, la pista pasa al reproductor compacto de YouTube ----
-// (todo el trabajo lo hace el navegador; el video se ve en pequeño porque YouTube no permite ocultarlo)
-let compactMode = false;  // true: el servidor está lleno o falló; el resto de la cola usa el compacto
-let compactToken = 0;     // descarta respuestas tardías si la pista cambió mientras se cargaba
-let ytPlayer = null;
-let ytApi = null;
-const COMPACT_BUSY = "El servidor está ocupado con otros audios: se usa el reproductor compacto de YouTube "
-  + "(muestra el video en pequeño; el audio sale de YouTube, no del servidor).";
-
-function loadYtApi() {
-  if (window.YT && window.YT.Player) { return Promise.resolve(true); }
-  if (!ytApi) {
-    ytApi = new Promise((resolve) => {
-      const previous = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => { if (previous) { previous(); } resolve(true); };
-      const s = document.createElement("script");
-      s.src = "https://www.youtube.com/iframe_api";
-      s.async = true;
-      s.onerror = () => { ytApi = null; resolve(false); };
-      document.head.appendChild(s);
-      setTimeout(() => resolve(false), 5000);
-    });
-  }
-  return ytApi;
-}
-
-function destroyCompact() {
-  compactToken++;
-  if (ytPlayer && ytPlayer.destroy) { try { ytPlayer.destroy(); } catch (e) { /* ya no existe */ } }
-  ytPlayer = null;
-  const box = document.getElementById("compact-frame");
-  box.replaceChildren();
-  box.style.display = "none";
-  audioEl.style.display = "";
-  delete document.getElementById("player-card").dataset.compact;
-}
-
-async function startCompact(id) {
-  const token = ++compactToken;
-  audioEl.pause();
-  audioEl.removeAttribute("src");
-  audioEl.load();
-  audioEl.style.display = "none";
-  const box = document.getElementById("compact-frame");
-  box.style.display = "block";
-  document.getElementById("player-card").dataset.compact = "1";  // con video visible ya no se fija arriba
-  const api = await loadYtApi();
-  if (token !== compactToken) { return; }
-  if (api && ytPlayer && ytPlayer.loadVideoById) { ytPlayer.loadVideoById(id); return; }
-  box.replaceChildren();
-  if (api) {  // con la API oficial se sabe cuándo termina y la cola sigue sola
-    const holder = document.createElement("div");
-    holder.id = "yt-holder";
-    box.append(holder);
-    ytPlayer = new window.YT.Player("yt-holder", {
-      host: "https://www.youtube-nocookie.com",
-      width: "356", height: "200", videoId: id,
-      playerVars: { autoplay: 1, rel: 0, playsinline: 1, origin: location.origin },
-      events: {
-        onStateChange: (e) => {
-          if (e.data === window.YT.PlayerState.ENDED && audioIndex + 1 < audioQueue.length) { playAudioAt(audioIndex + 1); }
-        },
-        onError: () => audioMsg("YouTube no permite reproducir este video aquí. Usa «Abrir en YouTube».", true),
-      },
-    });
-  } else {  // sin la API (bloqueada o sin conexión) basta un iframe; para la siguiente pista, «Siguiente»
-    const frame = document.createElement("iframe");
-    frame.src = embedUrl({ id: id }, true);
-    frame.title = "Reproductor compacto de YouTube";
-    frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-    frame.allowFullscreen = true;
-    frame.referrerPolicy = "strict-origin-when-cross-origin";
-    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation allow-popups");
-    box.append(frame);
-    const current = document.getElementById("audio-msg").textContent;  // conserva el motivo ya mostrado
-    if (audioQueue.length > 1 && !current.includes("Siguiente")) {
-      audioMsg(current + " Pasa a la siguiente pista con «Siguiente ⏭».", false);
-    }
-  }
-}
-
-function stopAudio() {
-  audioEl.pause();
-  audioEl.removeAttribute("src");
-  audioEl.load();
-  destroyCompact();
-  compactMode = false;
-  document.getElementById("audio-bar").style.display = "none";
-  audioQueue = [];
-  audioIndex = -1;
-  audioMsg("");
-}
-
-function playAudioQueue(queue, start) {
-  destroyCompact();
-  compactMode = false;  // cada lista nueva vuelve a intentarlo primero por el servidor
-  audioQueue = queue.map((t) => ({ id: t.id, title: t.title || "" }));
-  playAudioAt(start);
-}
-
-function playAudioAt(i) {
-  const t = audioQueue[i];
-  if (!t || !VIDEO_ID.test(t.id)) { return; }
-  audioIndex = i;
-  playing = { id: t.id, list: null, title: t.title, mode: "audio" };
-  document.getElementById("player-frame").replaceChildren();  // sin imagen: se quita el iframe
-  document.getElementById("audio-bar").style.display = "block";
-  audioMsg(compactMode ? COMPACT_BUSY : "", false);
-  if (compactMode) { startCompact(t.id); }
-  else {
-    destroyCompact();  // si la pista anterior usó el compacto, se quita y vuelve el <audio>
-    audioEl.src = "/api/audio/" + t.id;
-    audioEl.play().catch(() => { /* si el navegador lo bloquea, basta con pulsar ▶ del reproductor */ });
-  }
-  document.getElementById("player-title").textContent = t.title || "Audio";
-  document.getElementById("audio-track").textContent =
-    (audioQueue.length > 1 ? (i + 1) + " de " + audioQueue.length + " · " : "") + (t.title || "");
-  document.getElementById("player-open").href = watchUrl(playing);
-  document.getElementById("player-download").textContent = "Descargar MP3";
-  document.getElementById("audio-prev").disabled = i <= 0;
-  document.getElementById("audio-next").disabled = i >= audioQueue.length - 1;
-  setModeButtons("audio");
-  document.getElementById("player-card").style.display = "block";
-  updateSelection();
-}
-
-async function listenPlaylist(url) {
-  setSearchMsg("Leyendo la lista…");
-  try {
-    const entries = await lookup("/api/playlist?" + new URLSearchParams({ url: url }));
-    if (!entries.length) { setSearchMsg("La lista está vacía.", true); return; }
-    setSearchMsg("");
-    playAudioQueue(entries.map((e) => ({ id: e.id, title: e.title })), 0);
-  } catch (e) { setSearchMsg(e.message, true); }
-}
-
-audioEl.addEventListener("ended", () => { if (audioIndex + 1 < audioQueue.length) { playAudioAt(audioIndex + 1); } });
-audioEl.addEventListener("error", async () => {
-  const src = audioEl.getAttribute("src");
-  if (!src) { return; }  // se vació a propósito al cerrar o cambiar de modo
-  let msg = "No se pudo reproducir el audio.";
-  let status = 0;
-  try {  // el <audio> no muestra el motivo: se pide el primer byte para leer el estado y el mensaje
-    const r = await fetch(src, { headers: { Range: "bytes=0-0" } });
-    status = r.status;
-    if (!r.ok) { const d = await r.json(); if (d && typeof d.detail === "string") { msg = d.detail; } }
-    else if (r.body) { r.body.cancel(); }
-  } catch (e) { /* se mantiene el mensaje genérico */ }
-  if (src !== audioEl.getAttribute("src")) { return; }  // mientras tanto cambió de pista o se cerró
-  if ([429, 502, 503].includes(status) && audioQueue[audioIndex]) {
-    // servidor lleno, limitado o sin poder obtener el audio: la carga pasa al navegador
-    // 429/503: el servidor no da más, el resto de la cola también va por el navegador.
-    // 502: falló solo este video; la siguiente pista vuelve a intentarlo por el servidor.
-    compactMode = status !== 502;
-    audioMsg(status === 502 ? msg + " Se usa el reproductor compacto de YouTube." : COMPACT_BUSY, false);
-    startCompact(audioQueue[audioIndex].id);
-    return;
-  }
-  audioMsg(msg + " Prueba «▶ Video» o «Abrir en YouTube».", true);
-});
-document.getElementById("audio-prev").addEventListener("click", () => playAudioAt(audioIndex - 1));
-document.getElementById("audio-next").addEventListener("click", () => playAudioAt(audioIndex + 1));
-document.getElementById("mode-video").addEventListener("click", () => {
-  if (!playing || !playing.id) { return; }
-  // si se escuchaba una cola, el video sigue con la misma cola desde la pista actual
-  if (audioQueue.length > 1) { playVideoQueue(audioQueue.slice(audioIndex), playing.title); }
-  else { play({ id: playing.id }, playing.title); }
-});
-document.getElementById("mode-audio").addEventListener("click", () => {
-  if (!playing) { return; }
-  if (playing.tracks) { playAudioQueue(playing.tracks, 0); }  // lista propia en video: audio desde el principio
-  else if (playing.id) {
-    const at = view.findIndex((v) => v.id === playing.id);
-    if (at >= 0) { playAudioQueue(view, at); } else { playAudioQueue([{ id: playing.id, title: playing.title }], 0); }
-  } else if (playing.list) { listenPlaylist(watchUrl(playing)); }
-});
 
 function play(target, title) {
   if ((target.id && !VIDEO_ID.test(target.id)) || (!target.id && !(target.list && LIST_ID.test(target.list)))) {
     setSearchMsg("No se pudo abrir ese video.", true);
     return;
   }
-  stopAudio();
-  setModeButtons("video");
-  document.getElementById("audio-bar").style.display = "none";
   // lista propia: `tracks` son todos los videos a encadenar (el primero es target.id)
   const tracks = (target.tracks || []).filter((t) => VIDEO_ID.test(t.id));
-  playing = { id: target.id || null, list: target.list || null, title: title || "", mode: "video",
+  playing = { id: target.id || null, list: target.list || null, title: title || "",
               tracks: tracks.length > 1 ? tracks : null };
   const frame = document.createElement("iframe");
   frame.src = embedUrl(playing);
@@ -1269,14 +1097,14 @@ function play(target, title) {
     playing.tracks || !target.id ? "Descargar la lista" : "Descargar este video";
   const card = document.getElementById("player-card");
   card.style.display = "block";
+  applyPlayerSize();  // con la tarjeta visible ya se puede medir el ancho disponible
   updateSelection();
   card.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 function downloadPlaying() {
   if (!playing) { return; }
-  // escuchando solo el audio, «Descargar» baja el MP3 aunque el formato elegido sea video
-  const mode = playing.mode === "audio" ? "audio" : document.getElementById("mode").value;
+  const mode = document.getElementById("mode").value;
   if (playing.tracks) {  // lista propia reproduciéndose en video: se baja completa
     send({ videos: playing.tracks.map((t) => ({ id: t.id, title: t.title })), mode: mode });
   } else if (playing.id) { send({ videos: [{ id: playing.id, title: playing.title }], mode: mode }); }
@@ -1285,15 +1113,6 @@ function downloadPlaying() {
 
 document.getElementById("player-close").addEventListener("click", closePlayer);
 document.getElementById("player-download").addEventListener("click", downloadPlaying);
-document.getElementById("listen-url").addEventListener("click", () => {
-  const target = parseYoutube(document.getElementById("url").value);
-  if (!target) {
-    show("error", "Pega una URL de un video o lista de YouTube para poder escucharla.");
-    return;
-  }
-  if (target.id) { playAudioQueue([{ id: target.id, title: "" }], 0); }
-  else { listenPlaylist("https://www.youtube.com/playlist?" + new URLSearchParams({ list: target.list })); }
-});
 document.getElementById("view-url").addEventListener("click", () => {
   const target = parseYoutube(document.getElementById("url").value);
   if (!target) {
@@ -1381,7 +1200,7 @@ function persistLists() {
 
 function trackOf(v) { return { id: v.id, title: v.title, meta: v.meta || "" }; }
 
-// Reproducción seguida: el audio usa la cola con avance automático; el video encadena con `playlist=`.
+// Reproducción seguida: el video encadena los siguientes con el parámetro `playlist=` del reproductor.
 function playVideoQueue(tracks, name) {
   if (!tracks.length) { return; }
   play({ id: tracks[0].id, tracks: tracks.slice(0, MAX_TRACKS) }, name || tracks[0].title);
@@ -1430,8 +1249,7 @@ function renderListsIndex() {
     const empty = l.tracks.length === 0;
     li.append(t,
       listButton("Abrir", "Abrir la lista " + l.name, () => { openListId = l.id; listsMsg(""); renderLists(); }),
-      listButton("▶", "Reproducir en video la lista " + l.name, () => playVideoQueue(l.tracks, l.name), empty),
-      listButton("🎧", "Reproducir solo el audio de la lista " + l.name, () => playAudioQueue(l.tracks, 0), empty));
+      listButton("▶", "Reproducir en video la lista " + l.name, () => playVideoQueue(l.tracks, l.name), empty));
     ul.append(li);
   });
 }
@@ -1441,7 +1259,6 @@ function renderListDetail(list) {
   document.getElementById("list-rename-form").style.display = "none";
   const empty = list.tracks.length === 0;
   document.getElementById("list-play-video").disabled = empty;
-  document.getElementById("list-play-audio").disabled = empty;
   document.getElementById("list-download").dataset.empty = empty ? "1" : "0";
   document.getElementById("list-download").disabled = empty || busy;
   const ul = document.getElementById("list-tracks");
@@ -1468,7 +1285,6 @@ function renderListDetail(list) {
     }
     li.append(n, text,
       listButton("▶", "Ver en video desde «" + t.title + "» y seguir con el resto", () => playVideoQueue(list.tracks.slice(i), list.name)),
-      listButton("🎧", "Escuchar desde «" + t.title + "» y seguir con el resto", () => playAudioQueue(list.tracks, i)),
       listButton("↑", "Subir «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i - 1) && persistLists()) { renderLists(); } }, i === 0),
       listButton("↓", "Bajar «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i + 1) && persistLists()) { renderLists(); } }, i === list.tracks.length - 1),
       listButton("✕", "Quitar «" + t.title + "» de la lista", () => { if (removeTrack(lists, list.id, t.id) && persistLists()) { renderLists(); } }));
@@ -1592,10 +1408,6 @@ document.getElementById("list-delete").addEventListener("click", () => {
 document.getElementById("list-play-video").addEventListener("click", () => {
   const list = lists.find((l) => l.id === openListId);
   if (list) { playVideoQueue(list.tracks, list.name); }
-});
-document.getElementById("list-play-audio").addEventListener("click", () => {
-  const list = lists.find((l) => l.id === openListId);
-  if (list) { playAudioQueue(list.tracks, 0); }
 });
 document.getElementById("list-download").addEventListener("click", () => {
   const list = lists.find((l) => l.id === openListId);
@@ -2094,9 +1906,6 @@ def create_app() -> FastAPI:
     limiter = SlidingWindowLimiter()
     start_lock = threading.Lock()  # hace atómico "comprobar cupos + reservar + encolar"
     search_slots = threading.BoundedSemaphore(MAX_SEARCHES)
-    streams = stream.StreamLimiter(MAX_STREAMS, MAX_STREAMS_PER_IP, STREAM_LEASE)
-    # se busca `downloader.resolve_audio` en cada llamada para poder sustituirlo en las pruebas
-    audio_cache = stream.ResolveCache(lambda vid: downloader.resolve_audio(vid))
     ip_jobs: dict[str, int] = {}  # descargas en cola o en curso por IP (todas sus sesiones)
 
     def release_ip(ip: str) -> None:
@@ -2293,60 +2102,6 @@ def create_app() -> FastAPI:
         return youtube_lookup(
             request,
             lambda: [{"id": e.id, "title": e.title} for e in downloader.list_playlist(clean, MAX_PLAYLIST)],
-        )
-
-    @app.get("/api/audio/{video_id}")
-    def play_audio(video_id: str, request: Request):
-        """Reenvía solo el audio de un video al `<audio>` del navegador (con soporte de Range)."""
-        if not VIDEO_ID.fullmatch(video_id):
-            return JSONResponse({"detail": "Video no válido."}, status_code=404)
-        ip = client_ip(request)
-        wait = limiter.hit("audio:" + ip, AUDIO_RATE_MAX, RATE_WINDOW)
-        if wait:
-            return _too_many("Demasiadas peticiones de audio.", wait)
-        lease = streams.acquire(ip)
-        if lease is None:
-            return _too_many("Hay demasiados audios reproduciéndose.", 5, status_code=503)
-        try:
-            info = audio_cache.get(video_id)
-            upstream = stream.open_upstream(info.url, info.headers, request.headers.get("range"))
-        except SilentDownloadError as exc:
-            lease.release()
-            return JSONResponse({"detail": str(exc)}, status_code=502)
-        except Exception:  # noqa: BLE001 - nunca exponer trazas al cliente
-            lease.release()
-            log.exception("Fallo inesperado al abrir el audio")
-            return JSONResponse({"detail": "Error inesperado al reproducir el audio."}, status_code=502)
-        code = stream.status_of(upstream)
-        if code not in (200, 206, 416):
-            upstream.close()
-            lease.release()
-            audio_cache.invalidate(video_id)  # la URL pudo caducar: la próxima vez se resuelve de nuevo
-            return JSONResponse({"detail": "YouTube no entregó el audio. Inténtalo de nuevo."}, status_code=502)
-        lease.attach(upstream)
-
-        def chunks():
-            try:
-                while not lease.expired():
-                    data = upstream.read(64 * 1024)
-                    if not data:
-                        break
-                    yield data
-            except (OSError, ValueError):  # origen cerrado o cupo reclamado: se corta el envío
-                pass
-            finally:
-                lease.release()
-
-        headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
-        for name in ("Content-Length", "Content-Range"):
-            if name in upstream.headers:
-                headers[name] = upstream.headers[name]
-        return StreamingResponse(
-            chunks(),
-            status_code=code,
-            media_type=upstream.headers.get("Content-Type") or info.content_type,
-            headers=headers,
-            background=BackgroundTask(lease.release),
         )
 
     @app.get("/api/zip")
