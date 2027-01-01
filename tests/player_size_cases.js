@@ -32,11 +32,22 @@ test("la altura mantiene 16:9 pero nunca baja de 200 px", () => {
   assert.strictEqual(playerHeight(250), 200);
 });
 
-test("en pantallas estrechas el mínimo se adapta (pero nunca menos de 200 px)", () => {
-  assert.strictEqual(playerWidth(0, 300), 300);
-  assert.strictEqual(playerWidth(100, 300), 300);
+test("en pantallas estrechas (móviles) el control sigue teniendo recorrido", () => {
+  // con 324 px disponibles (un móvil típico) va de 200 a 324: antes quedaba deshabilitado
+  assert.strictEqual(playerWidth(0, 324), 200);
+  assert.strictEqual(playerWidth(100, 324), 324);
+  assert.strictEqual(playerWidth(50, 324), 262);
+  assert.strictEqual(playerHeight(playerWidth(0, 324)), 200);
+  assert.strictEqual(playerHeight(playerWidth(100, 324)), 200);  // 324×200: queda un poco de margen negro
+  assert.strictEqual(playerWidth(0, 355), 200);
   assert.strictEqual(playerWidth(0, 356), 356);
+  assert.ok(playerWidth(100, 300) > playerWidth(0, 300));
+});
+
+test("sin ancho útil nunca baja de 200 px", () => {
   assert.strictEqual(playerWidth(100, 150), 200);
+  assert.strictEqual(playerWidth(0, 200), 200);
+  assert.strictEqual(playerWidth(100, 200), 200);  // sin recorrido (el control se desactiva)
   assert.strictEqual(playerWidth(0, 0), 200);
   assert.strictEqual(playerWidth(100, -5), 200);
 });

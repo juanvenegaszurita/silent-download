@@ -222,7 +222,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <output id="player-size-label" for="player-size"></output>
   </div>
   <div id="player-frame"></div>
-  <small>El reproductor es el de YouTube y se carga desde sus servidores al pulsar «▶ Ver». Algunos videos bloquean su reproducción fuera de YouTube (lo decide su autor o el dueño de los derechos): en ese caso usa «Abrir en YouTube».</small>
+  <small>El reproductor es el de YouTube y se carga desde sus servidores al pulsar «▶ Ver». Algunos videos bloquean su reproducción fuera de YouTube (lo decide su autor o el dueño de los derechos): en ese caso usa «Abrir en YouTube». Cambiar de sección de esta página no interrumpe el video, pero si cambias de pestaña del navegador o bloqueas el móvil, YouTube puede pausarlo (lo decide su reproductor, sobre todo en móviles).</small>
 </section>
 <main>
 <section class="panel" role="tabpanel" id="tab-buscar" aria-labelledby="tab-btn-buscar">
@@ -1031,10 +1031,12 @@ function clampPos(v) {
   return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 100;
 }
 
-// pos 0 = el más pequeño permitido, 100 = el más grande (todo el ancho disponible)
+// pos 0 = el más pequeño permitido, 100 = el más grande (todo el ancho disponible).
+// Si el ancho no llega a 356 px (móviles), el mínimo baja a 200 px, lo menos que admite YouTube,
+// para que el control siga teniendo recorrido (con la altura fija en 200 px).
 function playerWidth(pos, avail) {
   const max = Math.max(Math.floor(avail), PLAYER_ABS_MIN);
-  const min = Math.min(PLAYER_MIN_W, max);
+  const min = max >= PLAYER_MIN_W ? PLAYER_MIN_W : PLAYER_ABS_MIN;
   return Math.round(min + (max - min) * clampPos(pos) / 100);
 }
 
@@ -1054,7 +1056,7 @@ function applyPlayerSize() {
     const h = playerHeight(w);
     const frame = document.querySelector("#player-frame iframe");
     if (frame) { frame.style.width = w + "px"; frame.style.height = h + "px"; }
-    sizeInput.disabled = avail <= PLAYER_MIN_W;  // sin margen entre mínimo y máximo (pantalla estrecha)
+    sizeInput.disabled = avail <= PLAYER_ABS_MIN;  // solo sin ningún margen entre mínimo y máximo
     const text = w + " × " + h + " px"
       + (sizeInput.disabled ? " (ancho de la pantalla)" : pos === 0 ? " (mínimo)" : pos === 100 ? " (máximo)" : "");
     document.getElementById("player-size-label").textContent = text;

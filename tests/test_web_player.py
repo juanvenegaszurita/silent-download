@@ -41,3 +41,5 @@ def test_player_has_size_control_between_youtube_limits():
     # YouTube exige al menos 200×200 px visibles: el control nunca baja de ahí
     assert "min-width: 200px; min-height: 200px" in html
     assert "PLAYER_MIN_W = 356" in html and "PLAYER_MIN_H = 200" in html
+    # el control solo se desactiva si no hay ningún recorrido (no en móviles, donde sí hay)
+    assert "sizeInput.disabled = avail <= PLAYER_ABS_MIN" in html
