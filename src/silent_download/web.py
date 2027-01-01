@@ -105,6 +105,26 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   #folder-msg { margin-top: .4rem; color: var(--color-text-muted); } #folder-msg.err { color: rgb(var(--c-error)); }
   #player-card { padding-top: 1rem; } #player-card .row.between { margin-top: 0; }
   #player-card button, #player-card a { margin: 0 0 0 .4rem; } #player-card button { padding: .3rem .7rem; }
+  #lists-section { padding-top: 1rem; } #lists-section .row.between { margin-top: 0; }
+  #lists-section .row { flex-wrap: wrap; } #lists-section button, #lists-section input { margin-top: 0; }
+  #lists-section button { padding: .3rem .7rem; } #lists-section input[type=text] { flex: 1; min-width: 10rem; }
+  #lists-msg { margin-top: .5rem; color: var(--color-text-muted); } #lists-msg.err { color: rgb(var(--c-error)); }
+  #lists-index, #list-tracks { list-style: none; padding: 0; margin: .6rem 0 0; }
+  #lists-index li, #list-tracks li { display: flex; gap: .5rem; align-items: center; padding: .45rem 0;
+                                     border-bottom: 1px solid var(--color-border); }
+  #lists-index .t, #list-tracks .t { flex: 1; overflow-wrap: anywhere; }
+  #list-tracks .n { color: var(--color-text-muted); min-width: 1.6rem; text-align: right; }
+  #list-tracks .meta, #lists-index .meta { color: var(--color-text-muted); font-size: .85rem; }
+  #list-detail > .row { margin-top: .6rem; } #list-title { margin: 0 .4rem; }
+  #add-menu { position: absolute; z-index: 20; width: min(20rem, 92vw); background: var(--color-surface);
+              border: 1px solid var(--color-border-strong); border-radius: .5rem; box-shadow: var(--shadow-2); padding: .6rem; }
+  #add-menu button { display: block; width: 100%; text-align: left; margin: .2rem 0; padding: .4rem .6rem; }
+  #add-menu .hd { font-weight: 600; margin-bottom: .3rem; } #add-menu form { margin-top: .5rem; }
+  #add-menu input { width: 100%; margin-bottom: .3rem; } #add-menu .err { color: rgb(var(--c-error)); font-size: .85rem; }
+  #toast { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%); z-index: 30; max-width: 90vw;
+           background: var(--color-primary); color: rgb(var(--c-on-primary)); padding: .6rem 1rem; border-radius: .5rem;
+           box-shadow: var(--shadow-2); }
+  #toast.err { background: rgb(var(--c-error)); color: rgb(var(--c-on-error)); }
   #audio-bar { margin-top: .6rem; } #audio-bar audio { width: 100%; }
   /* YouTube exige un reproductor visible de al menos 200×200 px: por eso "compacto" no es "oculto" */
   #compact-frame iframe { width: min(100%, 356px); height: 200px; border: 0; border-radius: .4rem; background: #000; display: block; }
@@ -179,6 +199,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <span>
       <button type="button" id="mode-video" aria-pressed="true">▶ Video</button>
       <button type="button" id="mode-audio" aria-pressed="false">🎧 Solo audio</button>
+      <button type="button" id="player-add">＋ Lista</button>
       <button type="button" id="player-download" class="primary needs-idle">Descargar</button>
       <a id="player-open" href="#" target="_blank" rel="noopener noreferrer">Abrir en YouTube</a>
       <button type="button" id="player-close" aria-label="Cerrar el reproductor">✕</button>
@@ -222,12 +243,51 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <div id="selection-bar" class="row between" style="display:none">
       <label class="check"><input type="checkbox" id="select-all"> Seleccionar todo <span id="sel-count"></span></label>
       <span>
+        <button type="button" id="add-selected">＋ A una lista</button>
         <button type="button" id="dl-selected" class="primary">Descargar seleccionados</button>
         <button type="button" id="dl-zip">Todo en un ZIP</button>
       </span>
     </div>
   </div>
 </section>
+<section class="card" id="lists-section">
+  <div class="row between">
+    <strong>Mis listas de reproducción</strong>
+    <button type="button" id="list-new">＋ Nueva lista</button>
+  </div>
+  <form id="list-create" class="row" style="display:none">
+    <input type="text" id="list-create-name" maxlength="60" placeholder="Nombre de la lista" autocomplete="off"
+           aria-label="Nombre de la nueva lista">
+    <button type="submit" class="primary">Crear</button>
+    <button type="button" id="list-create-cancel">Cancelar</button>
+  </form>
+  <div id="lists-msg" role="status" aria-live="polite"></div>
+  <ul id="lists-index"></ul>
+  <div id="list-detail" style="display:none">
+    <div class="row between">
+      <button type="button" id="list-back">← Mis listas</button>
+      <span>
+        <strong id="list-title"></strong>
+        <button type="button" id="list-rename">✎ Renombrar</button>
+        <button type="button" id="list-delete">🗑 Eliminar</button>
+      </span>
+    </div>
+    <form id="list-rename-form" class="row" style="display:none">
+      <input type="text" id="list-rename-name" maxlength="60" autocomplete="off" aria-label="Nuevo nombre de la lista">
+      <button type="submit" class="primary">Guardar</button>
+      <button type="button" id="list-rename-cancel">Cancelar</button>
+    </form>
+    <div class="row">
+      <button type="button" id="list-play-video" class="primary">▶ Reproducir video</button>
+      <button type="button" id="list-play-audio" class="primary">🎧 Reproducir audio</button>
+      <button type="button" id="list-download" class="needs-idle">Descargar</button>
+    </div>
+    <small>La lista suena seguida, sin detenerse, hasta el final. Se guarda en este navegador.</small>
+    <ul id="list-tracks"></ul>
+  </div>
+</section>
+<div id="add-menu" role="dialog" aria-label="Añadir a una lista" style="display:none"></div>
+<div id="toast" role="status" aria-live="polite" style="display:none"></div>
 <form id="form" class="card">
   <label for="url">…o pega la URL de un video o lista</label>
   <input type="text" id="url" name="url" placeholder="https://youtu.be/..." autocomplete="off">
@@ -643,8 +703,9 @@ function updateSelection() {
   document.getElementById("sel-count").textContent = n ? "(" + n + ")" : "";
   document.getElementById("dl-selected").disabled = busy || n === 0;
   document.getElementById("dl-zip").disabled = busy || n === 0;
+  document.getElementById("add-selected").disabled = n === 0;
   document.getElementById("select-all").checked = view.length > 0 && n === view.length;
-  document.querySelectorAll(".needs-idle").forEach((b) => { b.disabled = busy; });
+  document.querySelectorAll(".needs-idle").forEach((b) => { b.disabled = busy || b.dataset.empty === "1"; });
 }
 
 function resultRow(title, meta) {
@@ -687,7 +748,12 @@ function showVideos(title, items, canGoBack) {
     listen.type = "button"; listen.textContent = "🎧"; listen.className = "view";
     listen.title = "Escuchar solo el audio"; listen.setAttribute("aria-label", "Escuchar solo el audio de " + v.title);
     listen.addEventListener("click", () => playAudioQueue(view, i));  // y sigue con los siguientes de la lista
-    li.append(cb, t, watch, listen);
+    const add = document.createElement("button");
+    add.type = "button"; add.textContent = "＋ Lista"; add.className = "view";
+    add.title = "Guardar en una lista de reproducción";
+    add.setAttribute("aria-label", "Añadir a una lista de reproducción: " + v.title);
+    add.addEventListener("click", () => openAddMenu(add, () => [trackOf(v)]));
+    li.append(cb, t, watch, listen, add);
     ul.append(li);
   });
   updateSelection();
@@ -730,6 +796,116 @@ async function openPlaylist(p) {
   } catch (e) { setSearchMsg(e.message, true); }
 }
 
+// ---- Mis listas de reproducción: datos (sin DOM; se guardan en este navegador) ----
+// <lists-data>
+const LISTS_KEY = "sd.lists.v1";
+const MAX_LISTS = 50;
+const MAX_TRACKS = 100;  // igual que el máximo de una descarga por lotes y de la URL del reproductor
+const MAX_NAME = 60;
+const TRACK_ID = /^[A-Za-z0-9_-]{11}$/;
+
+function cleanName(name) {
+  const chars = Array.from(String(name || "")).map((ch) => (ch.charCodeAt(0) < 32 ? " " : ch));
+  return chars.join("").split(" ").filter(Boolean).join(" ").slice(0, MAX_NAME);
+}
+
+function cleanTrack(t) {
+  if (!t || typeof t.id !== "string" || !TRACK_ID.test(t.id)) { return null; }
+  return { id: t.id, title: String(t.title || t.id).slice(0, 200), meta: String(t.meta || "").slice(0, 120) };
+}
+
+// Lo guardado puede estar corrupto o manipulado: se valida todo al leerlo.
+function loadLists(store) {
+  let raw = null;
+  try { raw = JSON.parse(store.getItem(LISTS_KEY)); } catch (e) { return []; }
+  if (!Array.isArray(raw)) { return []; }
+  const out = [];
+  for (const l of raw.slice(0, MAX_LISTS)) {
+    const name = cleanName(l && l.name);
+    if (!name || typeof l.id !== "string") { continue; }
+    const seen = new Set();
+    const tracks = [];
+    for (const t of Array.isArray(l.tracks) ? l.tracks : []) {
+      const c = cleanTrack(t);
+      if (c && !seen.has(c.id) && tracks.length < MAX_TRACKS) { seen.add(c.id); tracks.push(c); }
+    }
+    out.push({ id: l.id.slice(0, 40), name, tracks });
+  }
+  return out;
+}
+
+function saveLists(store, lists) {
+  try { store.setItem(LISTS_KEY, JSON.stringify(lists)); return true; } catch (e) { return false; }
+}
+
+function newListId() { return "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
+function nameTaken(lists, name, exceptId) {
+  const n = name.toLowerCase();
+  return lists.some((l) => l.id !== exceptId && l.name.toLowerCase() === n);
+}
+
+// Las operaciones modifican `lists` en el sitio y devuelven { error } o el resultado.
+function createList(lists, rawName) {
+  const name = cleanName(rawName);
+  if (!name) { return { error: "Escribe un nombre para la lista." }; }
+  if (lists.length >= MAX_LISTS) { return { error: "Has llegado al máximo de " + MAX_LISTS + " listas." }; }
+  if (nameTaken(lists, name, null)) { return { error: "Ya tienes una lista con ese nombre." }; }
+  const list = { id: newListId(), name, tracks: [] };
+  lists.push(list);
+  return { list };
+}
+
+function renameList(lists, id, rawName) {
+  const list = lists.find((l) => l.id === id);
+  const name = cleanName(rawName);
+  if (!list) { return { error: "La lista ya no existe." }; }
+  if (!name) { return { error: "Escribe un nombre para la lista." }; }
+  if (nameTaken(lists, name, id)) { return { error: "Ya tienes una lista con ese nombre." }; }
+  list.name = name;
+  return { list };
+}
+
+function deleteList(lists, id) {
+  const at = lists.findIndex((l) => l.id === id);
+  if (at >= 0) { lists.splice(at, 1); }
+  return at >= 0;
+}
+
+// Añade sin repetir; devuelve cuántas entraron, cuántas ya estaban y si se llenó la lista.
+function addTracks(lists, id, tracks) {
+  const list = lists.find((l) => l.id === id);
+  if (!list) { return { error: "La lista ya no existe." }; }
+  let added = 0;
+  let duplicates = 0;
+  let full = false;
+  for (const raw of tracks) {
+    const t = cleanTrack(raw);
+    if (!t) { continue; }
+    if (list.tracks.some((x) => x.id === t.id)) { duplicates++; continue; }
+    if (list.tracks.length >= MAX_TRACKS) { full = true; break; }
+    list.tracks.push(t);
+    added++;
+  }
+  return { added, duplicates, full, list };
+}
+
+function removeTrack(lists, id, trackId) {
+  const list = lists.find((l) => l.id === id);
+  if (!list) { return false; }
+  const before = list.tracks.length;
+  list.tracks = list.tracks.filter((t) => t.id !== trackId);
+  return list.tracks.length < before;
+}
+
+function moveTrack(lists, id, from, to) {
+  const list = lists.find((l) => l.id === id);
+  if (!list || from < 0 || from >= list.tracks.length || to < 0 || to >= list.tracks.length) { return false; }
+  list.tracks.splice(to, 0, list.tracks.splice(from, 1)[0]);
+  return true;
+}
+// </lists-data>
+
 // ---- Reproductor de YouTube incrustado ----
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const LIST_ID = /^[A-Za-z0-9_-]{10,64}$/;
@@ -757,14 +933,21 @@ function embedUrl(target, autoplay) {
   const base = "https://www.youtube-nocookie.com/embed/";
   if (target.id) {
     const q = new URLSearchParams({ rel: "0" });
-    if (autoplay) { q.set("autoplay", "1"); }
+    if (autoplay || (target.tracks && target.tracks.length > 1)) { q.set("autoplay", "1"); }
     if (target.list) { q.set("list", target.list); }
+    // lista propia: el parámetro `playlist` encadena los siguientes videos sin detenerse
+    if (target.tracks && target.tracks.length > 1) {
+      q.set("playlist", target.tracks.slice(1).map((t) => t.id).join(","));
+    }
     return base + target.id + "?" + q;
   }
   return base + "videoseries?" + new URLSearchParams({ list: target.list });
 }
 
 function watchUrl(target) {
+  if (target.tracks && target.tracks.length > 1) {
+    return "https://www.youtube.com/watch_videos?" + new URLSearchParams({ video_ids: target.tracks.map((t) => t.id).join(",") });
+  }
   return target.id
     ? "https://www.youtube.com/watch?" + new URLSearchParams({ v: target.id })
     : "https://www.youtube.com/playlist?" + new URLSearchParams({ list: target.list });
@@ -954,11 +1137,15 @@ audioEl.addEventListener("error", async () => {
 document.getElementById("audio-prev").addEventListener("click", () => playAudioAt(audioIndex - 1));
 document.getElementById("audio-next").addEventListener("click", () => playAudioAt(audioIndex + 1));
 document.getElementById("mode-video").addEventListener("click", () => {
-  if (playing && playing.id) { play({ id: playing.id }, playing.title); }
+  if (!playing || !playing.id) { return; }
+  // si se escuchaba una cola, el video sigue con la misma cola desde la pista actual
+  if (audioQueue.length > 1) { playVideoQueue(audioQueue.slice(audioIndex), playing.title); }
+  else { play({ id: playing.id }, playing.title); }
 });
 document.getElementById("mode-audio").addEventListener("click", () => {
   if (!playing) { return; }
-  if (playing.id) {
+  if (playing.tracks) { playAudioQueue(playing.tracks, 0); }  // lista propia en video: audio desde el principio
+  else if (playing.id) {
     const at = view.findIndex((v) => v.id === playing.id);
     if (at >= 0) { playAudioQueue(view, at); } else { playAudioQueue([{ id: playing.id, title: playing.title }], 0); }
   } else if (playing.list) { listenPlaylist(watchUrl(playing)); }
@@ -972,7 +1159,10 @@ function play(target, title) {
   stopAudio();
   setModeButtons("video");
   document.getElementById("audio-bar").style.display = "none";
-  playing = { id: target.id || null, list: target.list || null, title: title || "", mode: "video" };
+  // lista propia: `tracks` son todos los videos a encadenar (el primero es target.id)
+  const tracks = (target.tracks || []).filter((t) => VIDEO_ID.test(t.id));
+  playing = { id: target.id || null, list: target.list || null, title: title || "", mode: "video",
+              tracks: tracks.length > 1 ? tracks : null };
   const frame = document.createElement("iframe");
   frame.src = embedUrl(playing);
   frame.title = "Reproductor de YouTube";
@@ -983,7 +1173,8 @@ function play(target, title) {
   document.getElementById("player-frame").replaceChildren(frame);
   document.getElementById("player-title").textContent = title || (target.id ? "Video" : "Lista de reproducción");
   document.getElementById("player-open").href = watchUrl(playing);
-  document.getElementById("player-download").textContent = target.id ? "Descargar este video" : "Descargar la lista";
+  document.getElementById("player-download").textContent =
+    playing.tracks || !target.id ? "Descargar la lista" : "Descargar este video";
   const card = document.getElementById("player-card");
   card.style.display = "block";
   updateSelection();
@@ -994,7 +1185,9 @@ function downloadPlaying() {
   if (!playing) { return; }
   // escuchando solo el audio, «Descargar» baja el MP3 aunque el formato elegido sea video
   const mode = playing.mode === "audio" ? "audio" : document.getElementById("mode").value;
-  if (playing.id) { send({ videos: [{ id: playing.id, title: playing.title }], mode: mode }); }
+  if (playing.tracks) {  // lista propia reproduciéndose en video: se baja completa
+    send({ videos: playing.tracks.map((t) => ({ id: t.id, title: t.title })), mode: mode });
+  } else if (playing.id) { send({ videos: [{ id: playing.id, title: playing.title }], mode: mode }); }
   else { sendList(watchUrl(playing), false); }
 }
 
@@ -1061,7 +1254,275 @@ document.getElementById("dl-zip").addEventListener("click", () => downloadSelect
 document.getElementById("back-btn").addEventListener("click", () => { if (lastPlaylists) { showPlaylists(lastPlaylists); } });
 document.getElementById("zip-btn").addEventListener("click", () => save("/api/zip"));
 
-const HIST_LABELS ={ done: "Completada", error: "Con error" };
+// ---- Mis listas de reproducción: interfaz ----
+const memoryStore = {
+  data: {},
+  getItem(k) { return k in this.data ? this.data[k] : null; },
+  setItem(k, v) { this.data[k] = v; },
+};
+function listStore() { try { return window.localStorage; } catch (e) { return memoryStore; } }
+let lists = loadLists(listStore());
+let openListId = null;
+let toastTimer = null;
+let menuAnchor = null;
+
+function toast(text, isError) {
+  const el = document.getElementById("toast");
+  el.textContent = text;
+  el.className = isError ? "err" : "";
+  el.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = "none"; }, 3500);
+}
+
+function listsMsg(text, isError) {
+  const el = document.getElementById("lists-msg");
+  el.textContent = text || "";
+  el.className = isError ? "err" : "";
+}
+
+function persistLists() {
+  if (saveLists(listStore(), lists)) { return true; }
+  toast("No se pudieron guardar las listas (almacenamiento lleno o bloqueado).", true);
+  return false;
+}
+
+function trackOf(v) { return { id: v.id, title: v.title, meta: v.meta || "" }; }
+
+// Reproducción seguida: el audio usa la cola con avance automático; el video encadena con `playlist=`.
+function playVideoQueue(tracks, name) {
+  if (!tracks.length) { return; }
+  play({ id: tracks[0].id, tracks: tracks.slice(0, MAX_TRACKS) }, name || tracks[0].title);
+}
+
+function listButton(label, title, onClick, disabled) {
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = label; b.title = title; b.setAttribute("aria-label", title);
+  b.disabled = !!disabled;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function countLabel(n) { return n + (n === 1 ? " canción" : " canciones"); }
+
+function renderLists() {
+  const open = lists.find((l) => l.id === openListId) || null;
+  if (!open) { openListId = null; }
+  document.getElementById("list-detail").style.display = open ? "block" : "none";
+  document.getElementById("lists-index").style.display = open ? "none" : "block";
+  document.getElementById("list-new").style.display = open ? "none" : "";
+  if (open) { document.getElementById("list-create").style.display = "none"; renderListDetail(open); }
+  else { renderListsIndex(); }
+  updateSelection();
+}
+
+function renderListsIndex() {
+  const ul = document.getElementById("lists-index");
+  ul.replaceChildren();
+  if (!lists.length) {
+    const li = document.createElement("li");
+    li.textContent = "Aún no tienes listas. Crea una con «＋ Nueva lista» o pulsa «＋ Lista» en cualquier canción.";
+    ul.append(li);
+    return;
+  }
+  lists.forEach((l) => {
+    const li = document.createElement("li");
+    const t = document.createElement("span");
+    t.className = "t";
+    t.textContent = l.name;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = countLabel(l.tracks.length);
+    t.append(meta);
+    const empty = l.tracks.length === 0;
+    li.append(t,
+      listButton("Abrir", "Abrir la lista " + l.name, () => { openListId = l.id; listsMsg(""); renderLists(); }),
+      listButton("▶", "Reproducir en video la lista " + l.name, () => playVideoQueue(l.tracks, l.name), empty),
+      listButton("🎧", "Reproducir solo el audio de la lista " + l.name, () => playAudioQueue(l.tracks, 0), empty));
+    ul.append(li);
+  });
+}
+
+function renderListDetail(list) {
+  document.getElementById("list-title").textContent = list.name + " · " + countLabel(list.tracks.length);
+  document.getElementById("list-rename-form").style.display = "none";
+  const empty = list.tracks.length === 0;
+  document.getElementById("list-play-video").disabled = empty;
+  document.getElementById("list-play-audio").disabled = empty;
+  document.getElementById("list-download").dataset.empty = empty ? "1" : "0";
+  document.getElementById("list-download").disabled = empty || busy;
+  const ul = document.getElementById("list-tracks");
+  ul.replaceChildren();
+  if (empty) {
+    const li = document.createElement("li");
+    li.textContent = "Esta lista está vacía. Busca canciones y pulsa «＋ Lista» para añadirlas.";
+    ul.append(li);
+    return;
+  }
+  list.tracks.forEach((t, i) => {
+    const li = document.createElement("li");
+    const n = document.createElement("span");
+    n.className = "n";
+    n.textContent = String(i + 1);
+    const text = document.createElement("span");
+    text.className = "t";
+    text.textContent = t.title;
+    if (t.meta) {
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = t.meta;
+      text.append(meta);
+    }
+    li.append(n, text,
+      listButton("▶", "Ver en video desde «" + t.title + "» y seguir con el resto", () => playVideoQueue(list.tracks.slice(i), list.name)),
+      listButton("🎧", "Escuchar desde «" + t.title + "» y seguir con el resto", () => playAudioQueue(list.tracks, i)),
+      listButton("↑", "Subir «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i - 1) && persistLists()) { renderLists(); } }, i === 0),
+      listButton("↓", "Bajar «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i + 1) && persistLists()) { renderLists(); } }, i === list.tracks.length - 1),
+      listButton("✕", "Quitar «" + t.title + "» de la lista", () => { if (removeTrack(lists, list.id, t.id) && persistLists()) { renderLists(); } }));
+    ul.append(li);
+  });
+}
+
+// Menú «añadir a una lista»: elegir una existente o crear una nueva en ese mismo momento.
+function closeAddMenu() {
+  document.getElementById("add-menu").style.display = "none";
+  menuAnchor = null;
+}
+
+function finishAdd(result, listName) {
+  if (result.error) { toast(result.error, true); return; }
+  if (!persistLists()) { return; }
+  renderLists();
+  if (!result.added && result.duplicates) { toast("Ya estaba en «" + listName + "»."); }
+  else {
+    toast("Añadido a «" + listName + "» (" + countLabel(result.added) + ")"
+      + (result.duplicates ? ", " + result.duplicates + " ya estaban" : "")
+      + (result.full ? ". La lista se llenó (máximo " + MAX_TRACKS + ")." : "."), !!result.full && !result.added);
+  }
+  closeAddMenu();
+}
+
+function openAddMenu(anchor, getTracks) {
+  const tracks = getTracks().map(cleanTrack).filter(Boolean);
+  if (!tracks.length) { toast("No hay canciones para añadir.", true); return; }
+  const menu = document.getElementById("add-menu");
+  menu.replaceChildren();
+  const head = document.createElement("div");
+  head.className = "hd";
+  head.textContent = tracks.length === 1 ? "Añadir a una lista" : "Añadir " + tracks.length + " canciones a una lista";
+  menu.append(head);
+  lists.forEach((l) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = l.name + " (" + l.tracks.length + ")";
+    b.addEventListener("click", () => finishAdd(addTracks(lists, l.id, tracks), l.name));
+    menu.append(b);
+  });
+  const form = document.createElement("form");
+  const input = document.createElement("input");
+  input.type = "text"; input.maxLength = MAX_NAME; input.autocomplete = "off";
+  input.placeholder = lists.length ? "＋ Nueva lista…" : "Nombre de tu primera lista";
+  input.setAttribute("aria-label", "Nombre de la nueva lista");
+  const err = document.createElement("div");
+  err.className = "err";
+  const create = document.createElement("button");
+  create.type = "submit"; create.className = "primary"; create.textContent = "Crear y añadir";
+  form.append(input, err, create);
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const made = createList(lists, input.value);
+    if (made.error) { err.textContent = made.error; return; }
+    finishAdd(addTracks(lists, made.list.id, tracks), made.list.name);
+  });
+  menu.append(form);
+  const box = anchor.getBoundingClientRect();
+  menu.style.display = "block";
+  menu.style.top = (window.scrollY + box.bottom + 4) + "px";
+  menu.style.left = Math.max(8, Math.min(window.scrollX + box.left, window.scrollX + document.documentElement.clientWidth - menu.offsetWidth - 8)) + "px";
+  menuAnchor = anchor;
+  (lists.length ? menu.querySelector("button") : input).focus();
+}
+
+document.addEventListener("click", (ev) => {
+  const menu = document.getElementById("add-menu");
+  if (menu.style.display !== "none" && !menu.contains(ev.target) && !(menuAnchor && menuAnchor.contains(ev.target))) { closeAddMenu(); }
+});
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closeAddMenu(); } });
+
+document.getElementById("list-new").addEventListener("click", () => {
+  const form = document.getElementById("list-create");
+  form.style.display = "flex";
+  document.getElementById("list-create-name").focus();
+});
+document.getElementById("list-create-cancel").addEventListener("click", () => {
+  document.getElementById("list-create").style.display = "none";
+  listsMsg("");
+});
+document.getElementById("list-create").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const input = document.getElementById("list-create-name");
+  const made = createList(lists, input.value);
+  if (made.error) { listsMsg(made.error, true); return; }
+  if (!persistLists()) { return; }
+  input.value = "";
+  document.getElementById("list-create").style.display = "none";
+  listsMsg("Lista «" + made.list.name + "» creada. Añade canciones con «＋ Lista» en el buscador.");
+  renderLists();
+});
+document.getElementById("list-back").addEventListener("click", () => { openListId = null; listsMsg(""); renderLists(); });
+document.getElementById("list-rename").addEventListener("click", () => {
+  const list = lists.find((l) => l.id === openListId);
+  if (!list) { return; }
+  const form = document.getElementById("list-rename-form");
+  form.style.display = "flex";
+  const input = document.getElementById("list-rename-name");
+  input.value = list.name;
+  input.focus();
+  input.select();
+});
+document.getElementById("list-rename-cancel").addEventListener("click", () => {
+  document.getElementById("list-rename-form").style.display = "none";
+});
+document.getElementById("list-rename-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const result = renameList(lists, openListId, document.getElementById("list-rename-name").value);
+  if (result.error) { listsMsg(result.error, true); return; }
+  if (persistLists()) { listsMsg("Lista renombrada."); renderLists(); }
+});
+document.getElementById("list-delete").addEventListener("click", () => {
+  const list = lists.find((l) => l.id === openListId);
+  if (!list || !window.confirm("¿Eliminar la lista «" + list.name + "» y sus " + countLabel(list.tracks.length) + "?")) { return; }
+  deleteList(lists, list.id);
+  openListId = null;
+  if (persistLists()) { listsMsg("Lista «" + list.name + "» eliminada."); renderLists(); }
+});
+document.getElementById("list-play-video").addEventListener("click", () => {
+  const list = lists.find((l) => l.id === openListId);
+  if (list) { playVideoQueue(list.tracks, list.name); }
+});
+document.getElementById("list-play-audio").addEventListener("click", () => {
+  const list = lists.find((l) => l.id === openListId);
+  if (list) { playAudioQueue(list.tracks, 0); }
+});
+document.getElementById("list-download").addEventListener("click", () => {
+  const list = lists.find((l) => l.id === openListId);
+  if (list && list.tracks.length) {
+    send({ videos: list.tracks.map((t) => ({ id: t.id, title: t.title })), mode: document.getElementById("mode").value });
+  }
+});
+document.getElementById("add-selected").addEventListener("click", (ev) => {
+  openAddMenu(ev.currentTarget, () => [...selected].sort((a, b) => a - b).map((i) => trackOf(view[i])));
+});
+document.getElementById("player-add").addEventListener("click", (ev) => {
+  if (!playing) { return; }
+  openAddMenu(ev.currentTarget, () => playing.tracks ? playing.tracks : (playing.id ? [{ id: playing.id, title: playing.title }] : []));
+});
+window.addEventListener("storage", (ev) => {  // otra pestaña cambió las listas
+  if (ev.key === LISTS_KEY) { lists = loadLists(listStore()); renderLists(); }
+});
+renderLists();
+
+const HIST_LABELS = { done: "Completada", error: "Con error" };
 
 async function loadHistory() {
   let list = [];
