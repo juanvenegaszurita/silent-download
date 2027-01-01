@@ -184,3 +184,45 @@ def search(query: str, kind: SearchKind, limit: int) -> list[SearchResult]:
                              int(count) if count else None)
             )
     return results[:limit]
+
+
+AUDIO_TYPES = {
+    "m4a": "audio/mp4", "mp4": "audio/mp4", "aac": "audio/aac", "mp3": "audio/mpeg",
+    "webm": "audio/webm", "opus": "audio/ogg", "ogg": "audio/ogg",
+}
+
+
+@dataclass(frozen=True)
+class AudioStream:
+    url: str
+    headers: dict[str, str]
+    content_type: str
+    title: str
+
+
+def resolve_audio(video_id: str) -> AudioStream:
+    """Obtiene la URL directa del mejor audio de un video (sin descargarlo)."""
+    opts: dict = {
+        # m4a (AAC) es lo que reproducen todos los navegadores; si no hay, el mejor audio disponible
+        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "socket_timeout": 10,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    except YtDlpError as exc:
+        raise DownloadError(f"No se pudo obtener el audio: {exc}") from exc
+    info = info or {}
+    url = info.get("url")
+    if not url or info.get("protocol") not in (None, "https", "http"):
+        raise DownloadError("Este video no tiene un audio que se pueda reproducir directamente.")
+    return AudioStream(
+        url=url,
+        headers=dict(info.get("http_headers") or {}),
+        content_type=AUDIO_TYPES.get(str(info.get("ext")), "application/octet-stream"),
+        title=str(info.get("title") or video_id),
+    )

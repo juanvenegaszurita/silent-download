@@ -16,3 +16,7 @@ class MissingDependencyError(SilentDownloadError):
 
 class DownloadError(SilentDownloadError):
     """Falló la descarga."""
+
+
+class StreamError(SilentDownloadError):
+    """No se pudo abrir o reenviar el audio en vivo."""
