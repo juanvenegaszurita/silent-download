@@ -154,6 +154,41 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   .size-control label { margin: 0; font-size: .9rem; } .size-control .lim { color: var(--color-text-muted); font-size: .8rem; }
   .size-control input[type=range] { flex: 1; min-width: 8rem; accent-color: var(--color-primary); }
   .size-control output { min-width: 7.5rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--color-text-muted); font-size: .85rem; }
+  /* Barra inferior del reproductor y cola (estilo YouTube Music) */
+  body.has-pbar { padding-bottom: calc(var(--pbar-h, 7rem) + 1rem); }
+  #pbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; background: var(--color-surface);
+          border-top: 1px solid var(--color-border-strong); box-shadow: 0 -4px 18px rgb(0 0 0 / 14%); }
+  .pbar-inner { max-width: 46rem; margin: 0 auto; padding: .5rem 1rem .6rem; display: grid;
+                grid-template-columns: 1fr auto; gap: .25rem .8rem; align-items: center; }
+  .pbar-inner button { margin: 0; padding: .35rem .6rem; }
+  .pb-track { min-width: 0; display: flex; flex-direction: column; } .pb-track strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #pb-sub { color: var(--color-text-muted); font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pb-ctrl { display: flex; gap: .3rem; align-items: center; }
+  #pb-play { min-width: 2.6rem; font-size: 1.05rem; }
+  .pb-ctrl button[aria-pressed=true] { background: var(--color-primary); color: rgb(var(--c-on-primary)); border-color: var(--color-primary); }
+  .pb-seek { display: flex; gap: .5rem; align-items: center; font-size: .8rem; color: var(--color-text-muted); }
+  .pb-seek input { flex: 1; accent-color: var(--color-primary); } .pb-seek span { min-width: 2.4rem; text-align: center; font-variant-numeric: tabular-nums; }
+  .pb-right { display: flex; gap: .4rem; align-items: center; } .pb-right input { width: 5.5rem; accent-color: var(--color-primary); }
+  #queue-panel { position: fixed; right: 0; bottom: var(--pbar-h, 6rem); z-index: 24; width: min(24rem, 100vw);
+                 max-height: min(55vh, 28rem); overflow-y: auto; background: var(--color-surface);
+                 border: 1px solid var(--color-border-strong); border-bottom: 0; border-radius: .6rem .6rem 0 0; box-shadow: var(--shadow-2); }
+  .qhead { display: flex; gap: .5rem; align-items: center; padding: .6rem .8rem; position: sticky; top: 0; background: var(--color-surface);
+           border-bottom: 1px solid var(--color-border); } .qhead span { flex: 1; color: var(--color-text-muted); font-size: .85rem; }
+  .qhead button { margin: 0; padding: .2rem .55rem; }
+  #queue-list { list-style: none; margin: 0; padding: 0; }
+  #queue-list li { display: flex; align-items: center; border-bottom: 1px solid var(--color-border); }
+  #queue-list li.now { background: rgb(var(--c-primary-container) / 25%); font-weight: 600; }
+  #queue-list li button { flex: 1; margin: 0; border: 0; background: transparent; text-align: left; border-radius: 0; padding: .5rem .8rem; overflow-wrap: anywhere; }
+  #queue-list .tag { margin-right: .8rem; }
+  .tag { font-size: .72rem; color: var(--color-text-muted); border: 1px solid var(--color-border); border-radius: 1rem; padding: 0 .4rem; white-space: nowrap; }
+  .tag.local { color: var(--color-primary); border-color: var(--color-primary); }
+  #local-video { margin: .6rem auto; background: #000; border-radius: .4rem; max-width: 100%; min-width: 200px; min-height: 200px; }
+  #local-art { margin: .6rem auto; max-width: 100%; min-width: 200px; min-height: 200px; border-radius: .4rem; align-items: center;
+               justify-content: center; font-size: 5rem; color: rgb(var(--c-on-primary)); background: linear-gradient(135deg, var(--color-primary), rgb(var(--c-secondary))); }
+  #yt-box { text-align: center; }
+  #toast { bottom: calc(var(--pbar-h, 0px) + 1rem); }  /* el aviso queda encima de la barra del reproductor */
+  @media (max-width: 34rem) { .pbar-inner { grid-template-columns: 1fr; } .pb-ctrl { justify-content: center; }
+                              .pb-right { justify-content: center; } .pb-right input, .pb-right span { display: none; } }
   #result-list button.view { padding: .2rem .6rem; }
   #search-msg { margin-top: .6rem; color: var(--color-text-muted); }
   #search-msg.err { color: rgb(var(--c-error)); }
@@ -192,7 +227,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <button type="button" role="tab" id="tab-btn-buscar" aria-controls="tab-buscar" aria-selected="true" data-tab="buscar">
       <span aria-hidden="true">🔎</span> Buscar</button>
     <button type="button" role="tab" id="tab-btn-listas" aria-controls="tab-listas" aria-selected="false" tabindex="-1" data-tab="listas">
-      <span aria-hidden="true">🎵</span> Mis listas <span class="badge" id="badge-listas"></span></button>
+      <span aria-hidden="true">🎵</span> Biblioteca <span class="badge" id="badge-listas"></span></button>
     <button type="button" role="tab" id="tab-btn-descargas" aria-controls="tab-descargas" aria-selected="false" tabindex="-1" data-tab="descargas">
       <span aria-hidden="true">⬇</span> Descargas <span class="badge" id="badge-descargas"></span></button>
   </div>
@@ -221,9 +256,14 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <span class="lim">Grande</span>
     <output id="player-size-label" for="player-size"></output>
   </div>
-  <div id="player-frame"></div>
-  <small>El reproductor es el de YouTube y se carga desde sus servidores al pulsar «▶ Ver». Algunos videos bloquean su reproducción fuera de YouTube (lo decide su autor o el dueño de los derechos): en ese caso usa «Abrir en YouTube». Cambiar de sección de esta página no interrumpe el video, pero si cambias de pestaña del navegador o bloqueas el móvil, YouTube puede pausarlo (lo decide su reproductor, sobre todo en móviles).</small>
+  <div id="player-frame">
+    <div id="yt-box"></div>
+    <video id="local-video" playsinline style="display:none"></video>
+    <div id="local-art" style="display:none" aria-hidden="true">♪</div>
+  </div>
+  <small>Las canciones descargadas suenan desde tu carpeta, sin usar YouTube; las demás se reproducen con el reproductor oficial de YouTube, que se carga desde sus servidores. Algunos videos bloquean su reproducción fuera de YouTube (lo decide su autor o el dueño de los derechos): se salta a la siguiente y puedes usar «Abrir en YouTube». Cambiar de sección de esta página no interrumpe la música, pero si cambias de pestaña del navegador o bloqueas el móvil, YouTube puede pausar sus videos (no así los archivos locales).</small>
 </section>
+<audio id="local-audio" preload="metadata"></audio>
 <main>
 <section class="panel" role="tabpanel" id="tab-buscar" aria-labelledby="tab-btn-buscar">
 <section class="card" id="search-section">
@@ -259,8 +299,13 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 <section class="panel" role="tabpanel" id="tab-listas" aria-labelledby="tab-btn-listas" hidden>
 <section class="card" id="lists-section">
   <div class="row between">
-    <strong>Mis listas de reproducción</strong>
-    <button type="button" id="list-new">＋ Nueva lista</button>
+    <strong>Mi biblioteca</strong>
+    <span>
+      <button type="button" id="lib-scan" title="Reconocer en la carpeta elegida las canciones ya descargadas">↻ Buscar descargas</button>
+      <button type="button" id="lib-link-btn" hidden title="Este navegador no permite elegir una carpeta de forma permanente: se vincula en solo lectura hasta cerrar la página">Vincular carpeta</button>
+      <input type="file" id="lib-link" webkitdirectory multiple hidden>
+      <button type="button" id="list-new">＋ Nueva lista</button>
+    </span>
   </div>
   <form id="list-create" class="row" style="display:none">
     <input type="text" id="list-create-name" maxlength="60" placeholder="Nombre de la lista" autocomplete="off"
@@ -285,10 +330,11 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
       <button type="button" id="list-rename-cancel">Cancelar</button>
     </form>
     <div class="row">
-      <button type="button" id="list-play-video" class="primary">▶ Reproducir video</button>
+      <button type="button" id="list-play-video" class="primary">▶ Reproducir</button>
+      <button type="button" id="list-play-shuffle" class="primary">🔀 Aleatorio</button>
       <button type="button" id="list-download" class="needs-idle">Descargar</button>
     </div>
-    <small>La lista suena seguida, sin detenerse, hasta el final. Se guarda en este navegador.</small>
+    <small>La lista suena seguida, sin detenerse, hasta el final: desde el archivo descargado si lo tienes y, si no, desde YouTube. Se guarda en este navegador.</small>
     <ul id="list-tracks"></ul>
   </div>
 </section>
@@ -301,7 +347,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <label class="check"><input type="checkbox" id="playlist" name="playlist"> Es una lista de reproducción</label>
   <label class="check"><input type="checkbox" id="bundle" name="bundle"> Juntar todo en un único ZIP (listas)</label>
   <button type="submit" id="submit">Descargar</button>
-  <button type="button" id="view-url">▶ Ver</button>
+  <button type="button" id="view-url">▶ Reproducir</button>
 </form>
 <section class="card" id="current">
   <h2>Descarga actual</h2>
@@ -344,6 +390,32 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 </main>
 <div id="add-menu" role="dialog" aria-label="Añadir a una lista" style="display:none"></div>
 <div id="toast" role="status" aria-live="polite" style="display:none"></div>
+<aside id="queue-panel" aria-label="Cola de reproducción" hidden>
+  <div class="qhead"><strong>Cola</strong> <span id="queue-count"></span><button type="button" id="queue-close" aria-label="Cerrar la cola">✕</button></div>
+  <ol id="queue-list"></ol>
+</aside>
+<div id="pbar" hidden>
+  <div class="pbar-inner">
+    <div class="pb-track"><strong id="pb-title"></strong><span id="pb-sub"></span></div>
+    <div class="pb-ctrl">
+      <button type="button" id="pb-shuffle" aria-pressed="false" title="Aleatorio">🔀</button>
+      <button type="button" id="pb-prev" title="Anterior" aria-label="Anterior">⏮</button>
+      <button type="button" id="pb-play" class="primary" title="Reproducir" aria-label="Reproducir">▶</button>
+      <button type="button" id="pb-next" title="Siguiente" aria-label="Siguiente">⏭</button>
+      <button type="button" id="pb-repeat" aria-pressed="false" title="Repetir">🔁</button>
+    </div>
+    <div class="pb-seek">
+      <span id="pb-cur">0:00</span>
+      <input type="range" id="pb-seek" min="0" max="1000" value="0" step="1" aria-label="Progreso" disabled>
+      <span id="pb-dur">–:––</span>
+    </div>
+    <div class="pb-right">
+      <span aria-hidden="true">🔊</span>
+      <input type="range" id="pb-vol" min="0" max="100" value="80" aria-label="Volumen">
+      <button type="button" id="pb-queue" aria-expanded="false" aria-controls="queue-panel">☰ Cola</button>
+    </div>
+  </div>
+</div>
 <p class="legal">Usa la herramienta solo con contenido propio o que tengas derecho a descargar,
 y respeta los términos de servicio de YouTube. Los archivos se guardan en tu equipo (en la carpeta de descargas o en la que elijas).</p>
 <script>
@@ -469,6 +541,7 @@ async function pickFolder() {
     folder = await window.showDirectoryPicker({ id: "silent-download", mode: "readwrite" });
     await dbSet("folder", folder);
     folderNotice("");
+    scanFolder(false, false);  // reconoce lo que ya hubiera descargado en esa carpeta
   } catch (e) {
     if (e.name !== "AbortError") { folderNotice("No se pudo elegir la carpeta: " + e.message, true); }
   }
@@ -478,6 +551,7 @@ async function pickFolder() {
 async function grantFolder() {
   try { await folder.requestPermission({ mode: "readwrite" }); } catch (e) { /* se verá en la interfaz */ }
   await updateFolderUi();
+  scanFolder(false, true);
 }
 
 async function forgetFolder() {
@@ -526,16 +600,18 @@ async function saveToFolder(href) {
   return name;
 }
 
-async function save(href) {
-  if (!folderMode()) { browserSave(href); return; }
+async function save(href, fileName) {
+  if (!folderMode()) { browserSave(href); if (fileName) { recordDownload(fileName); } return; }
   if (!(await folderReady())) {
     folderNotice("Sin acceso a la carpeta elegida: se usó la descarga normal del navegador.", true);
     browserSave(href);
+    if (fileName) { recordDownload(fileName); }
     return;
   }
   try {
     const name = await saveToFolder(href);
     folderNotice("Guardado en «" + folder.name + "»: " + name, false);
+    recordDownload(name);
   } catch (e) {
     folderNotice("No se pudo guardar en la carpeta (" + (e.message || e) + "). Usa «Guardar» o el ZIP.", true);
   }
@@ -591,7 +667,7 @@ function renderItems(items, busy, bundle) {
       a.textContent = "Guardar";
       li.append(a);
       // con "todo en un ZIP" no se guardan los archivos sueltos: se pide el ZIP al terminar
-      if (!bundle && !wasSaved("item" + i)) { markSaved("item" + i); save(a.href); }
+      if (!bundle && !wasSaved("item" + i)) { markSaved("item" + i); save(a.href, it.file); }
     }
     ul.append(li);
   });
@@ -664,7 +740,7 @@ function render(s) {
       box.append(" ", again);
     }
     submit.disabled = false; stop(); bar(null); setRetry(false);
-    if (!s.playlist && s.file && !wasSaved("single")) { markSaved("single"); save("/api/file"); }
+    if (!s.playlist && s.file && !wasSaved("single")) { markSaved("single"); save("/api/file", s.file); }
   } else if (s.state === "error") {
     show("error", s.message);
     submit.disabled = false; stop(); bar(null);
@@ -814,13 +890,14 @@ function showVideos(title, items, canGoBack) {
     cb.setAttribute("aria-label", "Seleccionar " + v.title);
     cb.addEventListener("change", () => { cb.checked ? selected.add(i) : selected.delete(i); updateSelection(); });
     const watch = document.createElement("button");
-    watch.type = "button"; watch.textContent = "▶ Ver"; watch.className = "view";
-    watch.addEventListener("click", () => play({ id: v.id }, v.title));
+    watch.type = "button"; watch.textContent = "▶ Reproducir"; watch.className = "view";
+    watch.addEventListener("click", () => playTracks(view.map(trackOf), i));  // y sigue con los siguientes resultados
     const add = document.createElement("button");
     add.type = "button"; add.textContent = "＋ Lista"; add.className = "view";
     add.title = "Guardar en una lista de reproducción";
     add.setAttribute("aria-label", "Añadir a una lista de reproducción: " + v.title);
     add.addEventListener("click", () => openAddMenu(add, () => [trackOf(v)]));
+    if (libraryEntry(library, v.id)) { t.append(sourceTag(v.id)); }  // ya descargada: suena desde su archivo
     li.append(cb, t, watch, add);
     ul.append(li);
   });
@@ -839,7 +916,7 @@ function showPlaylists(list) {
     const [li, t] = resultRow(p.title, meta);
     li.append(t);
     [
-      ["▶ Ver", () => play({ list: p.id }, p.title)],
+      ["▶ Reproducir", () => playYoutubeList(p.url)],
       ["Ver videos", () => openPlaylist(p)],
       ["Descargar", () => sendList(p.url, false)],
       ["ZIP", () => sendList(p.url, true)],
@@ -973,10 +1050,164 @@ function moveTrack(lists, id, from, to) {
 }
 // </lists-data>
 
-// ---- Reproductor de YouTube incrustado ----
+// ---- Biblioteca de descargas y cola de reproducción: datos (sin DOM) ----
+// Las descargas se reconocen por el nombre que pone yt-dlp: «Título [id].ext». Así se puede
+// reconstruir la biblioteca escaneando una carpeta, incluso con archivos bajados fuera de la app.
+// <library-data>
+const LIB_KEY = "sd.library.v1";
+const MAX_LIBRARY = 3000;
+const MEDIA_KINDS = new Map(Object.entries({
+  mp3: "audio", m4a: "audio", aac: "audio", opus: "audio", ogg: "audio", wav: "audio", flac: "audio",
+  mp4: "video", webm: "video", mkv: "video", mov: "video",
+}));
+
+// «Canción [dQw4w9WgXcQ].mp3» -> { id, title, name, ext, kind }; null si no es una descarga reconocible.
+// Los intermedios de yt-dlp («… [id].f137.mp4», «….part») no terminan en «]» y se ignoran.
+function parseDownloadName(name) {
+  const s = String(name || "");
+  const dot = s.lastIndexOf(".");
+  if (dot <= 0) { return null; }
+  const ext = s.slice(dot + 1).toLowerCase();
+  const kind = MEDIA_KINDS.get(ext);
+  const stem = s.slice(0, dot);
+  if (!kind || !stem.endsWith("]")) { return null; }
+  const open = stem.lastIndexOf("[");
+  if (open < 0) { return null; }
+  const id = stem.slice(open + 1, -1);
+  if (!TRACK_ID.test(id)) { return null; }
+  return { id, title: stem.slice(0, open).trim().slice(0, 200) || id, name: s.slice(0, 255), ext, kind };
+}
+
+function cleanFile(f) {
+  const p = f && typeof f.name === "string" ? parseDownloadName(f.name) : null;
+  return p ? { name: p.name, ext: p.ext, kind: p.kind } : null;
+}
+
+function uniqueFiles(files) {
+  const seen = new Set();
+  return files.filter((f) => !seen.has(f.name) && seen.add(f.name));
+}
+
+// Lo guardado puede estar corrupto o manipulado: se valida todo al leerlo.
+function loadLibrary(store) {
+  let raw = null;
+  try { raw = JSON.parse(store.getItem(LIB_KEY)); } catch (e) { return []; }
+  if (!Array.isArray(raw)) { return []; }
+  const out = [];
+  const seen = new Set();
+  for (const e of raw.slice(0, MAX_LIBRARY)) {
+    if (!e || typeof e.id !== "string" || !TRACK_ID.test(e.id) || seen.has(e.id)) { continue; }
+    const files = uniqueFiles((Array.isArray(e.files) ? e.files : []).map(cleanFile).filter(Boolean));
+    if (!files.length) { continue; }
+    seen.add(e.id);
+    out.push({ id: e.id, title: String(e.title || e.id).slice(0, 200), at: Number.isFinite(e.at) ? e.at : 0, files });
+  }
+  return out;
+}
+
+function saveLibrary(store, lib) {
+  try { store.setItem(LIB_KEY, JSON.stringify(lib)); return true; } catch (e) { return false; }
+}
+
+function libraryEntry(lib, id) { return lib.find((e) => e.id === id) || null; }
+
+// Registra archivos ya reconocidos (salida de parseDownloadName, con `at` opcional en ms).
+function upsertFiles(lib, parsed, now) {
+  let added = 0;
+  let updated = 0;
+  for (const p of parsed) {
+    if (!p) { continue; }
+    const at = Number.isFinite(p.at) ? p.at : now;
+    const file = { name: p.name, ext: p.ext, kind: p.kind };
+    const entry = libraryEntry(lib, p.id);
+    if (!entry) { lib.push({ id: p.id, title: p.title, at, files: [file] }); added++; continue; }
+    if (!entry.files.some((f) => f.name === p.name)) { entry.files.push(file); updated++; }
+    if (at > entry.at) { entry.at = at; }
+  }
+  if (lib.length > MAX_LIBRARY) { lib.sort((a, b) => b.at - a.at); lib.length = MAX_LIBRARY; }
+  return { added, updated };
+}
+
+function forgetTrack(lib, id) {
+  const at = lib.findIndex((e) => e.id === id);
+  if (at >= 0) { lib.splice(at, 1); }
+  return at >= 0;
+}
+
+// Lista automática «Descargas»: lo descargado que no está en ninguna lista propia, lo más nuevo primero.
+// Al añadir una canción a una lista sale de aquí y queda solo en esa lista.
+function downloadsList(lib, lists) {
+  const inLists = new Set();
+  for (const l of lists) { for (const t of l.tracks) { inLists.add(t.id); } }
+  return lib.filter((e) => !inLists.has(e.id)).sort((a, b) => b.at - a.at);
+}
+
+// Archivos de una canción en orden de preferencia (primero el tipo pedido).
+function pickFiles(entry, prefer) {
+  const other = prefer === "video" ? "audio" : "video";
+  return [...entry.files.filter((f) => f.kind === prefer), ...entry.files.filter((f) => f.kind === other)];
+}
+// </library-data>
+
+// <queue-data>
+function shuffledOrder(n, first, rng) {
+  const order = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const at = order.indexOf(first);
+  if (at > 0) { order.splice(at, 1); order.unshift(first); }  // la canción elegida suena primero
+  return order;
+}
+
+// repeat: "off" | "all" | "one". `start` es un índice de `tracks`.
+function makeQueue(tracks, start, shuffle, repeat, rng) {
+  const n = tracks.length;
+  const first = Math.min(Math.max(Number(start) || 0, 0), Math.max(n - 1, 0));
+  const order = shuffle ? shuffledOrder(n, first, rng || Math.random) : Array.from({ length: n }, (_, i) => i);
+  return { tracks, order, pos: shuffle ? 0 : first, shuffle: !!shuffle, repeat: repeat || "off" };
+}
+
+function queueCurrent(q) { return q && q.order.length ? q.tracks[q.order[q.pos]] : null; }
+
+// Siguiente posición, o -1 si se acabó. `auto`: terminó sola (con «repetir una» se repite la misma).
+function queueNext(q, auto) {
+  if (auto && q.repeat === "one") { return q.pos; }
+  if (q.pos + 1 < q.order.length) { return q.pos + 1; }
+  return q.repeat === "all" ? 0 : -1;
+}
+
+// Anterior: pasados 3 s se vuelve al inicio de la misma canción, como en los reproductores de música.
+function queuePrev(q, seconds) {
+  if (seconds > 3) { return { pos: q.pos, restart: true }; }
+  if (q.pos > 0) { return { pos: q.pos - 1, restart: false }; }
+  if (q.repeat === "all" && q.order.length > 1) { return { pos: q.order.length - 1, restart: false }; }
+  return { pos: 0, restart: true };
+}
+
+// Activa o desactiva el aleatorio sin cambiar la canción que suena.
+function queueSetShuffle(q, on, rng) {
+  const current = q.order[q.pos];
+  q.shuffle = !!on;
+  if (on) {
+    q.order = shuffledOrder(q.tracks.length, current, rng || Math.random);
+    q.pos = 0;
+  } else {
+    q.order = Array.from({ length: q.tracks.length }, (_, i) => i);
+    q.pos = current;
+  }
+  return q;
+}
+
+function nextRepeat(mode) { return mode === "off" ? "all" : mode === "all" ? "one" : "off"; }
+// </queue-data>
+
+// ---- Reproductor de música: cola continua con archivos locales o YouTube ----
+// Cada canción suena desde el archivo descargado si está disponible (carpeta elegida) y, si no, desde
+// YouTube con su reproductor oficial. La cola pasa sola de una a otra hasta terminar.
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const LIST_ID = /^[A-Za-z0-9_-]{10,64}$/;
-let playing = null;  // { id?, list?, title }
 
 // Extrae el id de video y/o de lista de una URL de YouTube; null si no es una.
 function parseYoutube(text) {
@@ -996,29 +1227,11 @@ function parseYoutube(text) {
   return out.id || out.list ? out : null;
 }
 
-function embedUrl(target, autoplay) {
-  const base = "https://www.youtube-nocookie.com/embed/";
-  if (target.id) {
-    const q = new URLSearchParams({ rel: "0" });
-    if (autoplay || (target.tracks && target.tracks.length > 1)) { q.set("autoplay", "1"); }
-    if (target.list) { q.set("list", target.list); }
-    // lista propia: el parámetro `playlist` encadena los siguientes videos sin detenerse
-    if (target.tracks && target.tracks.length > 1) {
-      q.set("playlist", target.tracks.slice(1).map((t) => t.id).join(","));
-    }
-    return base + target.id + "?" + q;
-  }
-  return base + "videoseries?" + new URLSearchParams({ list: target.list });
+function embedUrl(id) {
+  return "https://www.youtube-nocookie.com/embed/" + id + "?" + new URLSearchParams({ rel: "0", autoplay: "1" });
 }
 
-function watchUrl(target) {
-  if (target.tracks && target.tracks.length > 1) {
-    return "https://www.youtube.com/watch_videos?" + new URLSearchParams({ video_ids: target.tracks.map((t) => t.id).join(",") });
-  }
-  return target.id
-    ? "https://www.youtube.com/watch?" + new URLSearchParams({ v: target.id })
-    : "https://www.youtube.com/playlist?" + new URLSearchParams({ list: target.list });
-}
+function watchUrl(id) { return "https://www.youtube.com/watch?" + new URLSearchParams({ v: id }); }
 
 // ---- Tamaño del video (del mínimo que permite YouTube al ancho disponible) ----
 // <player-size>
@@ -1048,14 +1261,17 @@ const sizeInput = document.getElementById("player-size");
 try { sizeInput.value = String(clampPos(localStorage.getItem(SIZE_KEY) === null ? 100 : localStorage.getItem(SIZE_KEY))); }
 catch (e) { /* sin almacenamiento: tamaño máximo */ }
 
+// El tamaño se aplica a lo que esté a la vista: el reproductor de YouTube, el video local o la carátula.
 function applyPlayerSize() {
   const avail = document.getElementById("player-frame").clientWidth;
   const pos = clampPos(sizeInput.value);
   if (avail > 0) {  // oculto (0 px) no se puede medir: se aplicará al mostrarlo
     const w = playerWidth(pos, avail);
     const h = playerHeight(w);
-    const frame = document.querySelector("#player-frame iframe");
-    if (frame) { frame.style.width = w + "px"; frame.style.height = h + "px"; }
+    document.querySelectorAll("#yt-box iframe, #local-video, #local-art").forEach((el) => {
+      el.style.width = w + "px";
+      el.style.height = h + "px";
+    });
     sizeInput.disabled = avail <= PLAYER_ABS_MIN;  // solo sin ningún margen entre mínimo y máximo
     const text = w + " × " + h + " px"
       + (sizeInput.disabled ? " (ancho de la pantalla)" : pos === 0 ? " (mínimo)" : pos === 100 ? " (máximo)" : "");
@@ -1070,58 +1286,460 @@ sizeInput.addEventListener("input", () => {
 });
 window.addEventListener("resize", applyPlayerSize);  // el «máximo» sigue al ancho de la ventana
 
-function closePlayer() {
-  playing = null;
-  document.getElementById("player-frame").replaceChildren();  // quitar el iframe detiene la reproducción
-  document.getElementById("player-card").style.display = "none";
+// Preferencias del reproductor (se recuerdan en el navegador).
+function pref(key, fallback) {
+  try { const v = localStorage.getItem("sd." + key); return v === null ? fallback : v; } catch (e) { return fallback; }
+}
+function setPref(key, value) { try { localStorage.setItem("sd." + key, String(value)); } catch (e) { /* sin almacenamiento */ } }
+const prefs = {
+  shuffle: pref("shuffle", "0") === "1",
+  repeat: ["off", "all", "one"].includes(pref("repeat", "off")) ? pref("repeat", "off") : "off",
+  volume: Number.isFinite(Number(pref("volume", "80"))) ? Math.min(100, Math.max(0, Number(pref("volume", "80")))) : 80,
+};
+
+const P = { q: null, token: 0, engine: null, el: null, yt: null, objectUrl: null, playing: false, poll: null };
+const linkedFiles = new Map();  // nombre -> File (carpeta vinculada en solo lectura, sin acceso a carpetas)
+const audioEl = document.getElementById("local-audio");
+const videoEl = document.getElementById("local-video");
+const artEl = document.getElementById("local-art");
+const ytBox = document.getElementById("yt-box");
+const seekEl = document.getElementById("pb-seek");
+let seeking = false;
+
+function fmtClock(sec) {
+  if (!Number.isFinite(sec) || sec < 0) { return "0:00"; }
+  const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(r).padStart(2, "0");
 }
 
-function play(target, title) {
-  if ((target.id && !VIDEO_ID.test(target.id)) || (!target.id && !(target.list && LIST_ID.test(target.list)))) {
-    setSearchMsg("No se pudo abrir ese video.", true);
+function currentTrack() { return queueCurrent(P.q); }
+
+function setPlayerVisible(on) {
+  document.getElementById("player-card").style.display = on ? "block" : "none";
+  document.getElementById("pbar").hidden = !on;
+  document.body.classList.toggle("has-pbar", on);
+  if (on) { syncBarHeight(); applyPlayerSize(); }
+  if (!on) { document.getElementById("queue-panel").hidden = true; }
+}
+
+function syncBarHeight() {
+  const bar = document.getElementById("pbar");
+  document.documentElement.style.setProperty("--pbar-h", bar.hidden ? "0px" : bar.offsetHeight + "px");
+}
+
+function setPlaying(on) {
+  P.playing = on;
+  const b = document.getElementById("pb-play");
+  b.textContent = on ? "⏸" : "▶";
+  b.title = on ? "Pausar" : "Reproducir";
+  b.setAttribute("aria-label", b.title);
+  if ("mediaSession" in navigator) { try { navigator.mediaSession.playbackState = on ? "playing" : "paused"; } catch (e) { /* sin soporte */ } }
+}
+
+function renderProgress(cur, dur) {
+  const ok = Number.isFinite(dur) && dur > 0;
+  seekEl.disabled = !ok;
+  document.getElementById("pb-dur").textContent = ok ? fmtClock(dur) : "–:––";
+  if (seeking) { return; }
+  document.getElementById("pb-cur").textContent = fmtClock(cur);
+  seekEl.value = ok ? String(Math.min(1000, Math.round(cur / dur * 1000))) : "0";
+}
+
+function mediaTimes() {
+  if (P.engine === "local" && P.el) { return [P.el.currentTime, P.el.duration]; }
+  if (P.engine === "yt" && P.yt && P.yt.getCurrentTime && P.yt.getDuration) {
+    try { return [P.yt.getCurrentTime(), P.yt.getDuration()]; } catch (e) { return [0, 0]; }
+  }
+  return [0, 0];
+}
+
+function startPoll() {
+  clearInterval(P.poll);
+  P.poll = setInterval(() => { if (P.engine === "yt") { const [c, d] = mediaTimes(); renderProgress(c, d); } }, 500);
+}
+
+function revokeObjectUrl() {
+  if (P.objectUrl) { URL.revokeObjectURL(P.objectUrl); P.objectUrl = null; }
+}
+
+function destroyYt() {
+  if (P.yt && P.yt.destroy) { try { P.yt.destroy(); } catch (e) { /* ya no existe */ } }
+  P.yt = null;
+  ytBox.replaceChildren();
+}
+
+function stopEngines() {
+  clearInterval(P.poll);
+  for (const el of [audioEl, videoEl]) { el.pause(); el.removeAttribute("src"); el.load(); }
+  revokeObjectUrl();
+  if (P.yt && P.yt.stopVideo) { try { P.yt.stopVideo(); } catch (e) { /* aún no está listo */ } }
+  P.engine = null;
+  P.el = null;
+  setPlaying(false);
+}
+
+function showStage(which) {  // "yt" | "video" | "art"
+  ytBox.style.display = which === "yt" ? "block" : "none";
+  videoEl.style.display = which === "video" ? "block" : "none";
+  artEl.style.display = which === "art" ? "flex" : "none";
+  applyPlayerSize();
+}
+
+// ---- Dónde está cada canción: archivo local (biblioteca) o YouTube ----
+async function readLocalFile(name, gesture) {
+  const linked = linkedFiles.get(name);
+  if (linked) { return linked; }
+  if (!folder) { return null; }
+  try {
+    let perm = await folder.queryPermission({ mode: "readwrite" });
+    if (perm !== "granted" && gesture) { perm = await folder.requestPermission({ mode: "readwrite" }); }
+    if (perm !== "granted") { return null; }  // sin permiso (y sin gesto del usuario) no se puede preguntar
+    return await (await folder.getFileHandle(name)).getFile();
+  } catch (e) { return null; }  // el archivo ya no está en la carpeta
+}
+
+async function locateLocal(id, gesture) {
+  const entry = libraryEntry(library, id);
+  if (!entry) { return null; }
+  for (const f of pickFiles(entry, "audio")) {  // en un reproductor de música se prefiere el audio
+    const file = await readLocalFile(f.name, gesture);
+    if (file) { return { file, kind: f.kind, name: f.name }; }
+  }
+  return null;
+}
+
+function setSource(kind, detail) {
+  const t = currentTrack();
+  const where = kind === "local" ? "⬇ Archivo local" : "YouTube";
+  document.getElementById("pb-sub").textContent = [t && t.meta, where].filter(Boolean).join(" · ")
+    + (detail ? " (" + detail + ")" : "");
+}
+
+function startLocal(t, loc) {
+  P.engine = "local";
+  const isVideo = loc.kind === "video";
+  const el = isVideo ? videoEl : audioEl;
+  (isVideo ? audioEl : videoEl).pause();
+  revokeObjectUrl();
+  P.objectUrl = URL.createObjectURL(loc.file);
+  P.el = el;
+  el.src = P.objectUrl;
+  el.volume = prefs.volume / 100;
+  showStage(isVideo ? "video" : "art");
+  setSource("local");
+  el.play().catch((e) => {  // el navegador pudo bloquear el inicio automático
+    if (e && e.name === "NotAllowedError") { setPlaying(false); toast("Pulsa ▶ para empezar a reproducir."); }
+  });
+}
+
+function localFailed() {
+  const t = currentTrack();
+  if (!t) { return; }
+  toast("No se pudo leer el archivo local; se reproduce desde YouTube.", true);
+  stopEngines();  // libera el archivo roto y deja el botón en su estado real
+  startYouTube(t, P.token);
+}
+
+let ytApi = null;
+function loadYtApi() {
+  if (window.YT && window.YT.Player) { return Promise.resolve(true); }
+  if (!ytApi) {
+    ytApi = new Promise((resolve) => {
+      const previous = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => { if (previous) { previous(); } resolve(true); };
+      const s = document.createElement("script");
+      s.src = "https://www.youtube.com/iframe_api";
+      s.async = true;
+      s.onerror = () => { ytApi = null; resolve(false); };
+      document.head.appendChild(s);
+      setTimeout(() => resolve(false), 6000);
+    });
+  }
+  return ytApi;
+}
+
+function ytStateChange(e) {
+  const S = window.YT.PlayerState;
+  if (e.data === S.ENDED) { setPlaying(false); advance(true); }
+  else if (e.data === S.PLAYING) { setPlaying(true); }
+  else if (e.data === S.PAUSED) { setPlaying(false); }
+}
+
+function ytError(e) {  // 101/150: su dueño bloqueó la reproducción fuera de YouTube; 100/5...: no disponible
+  const t = currentTrack();
+  const token = P.token;
+  toast("«" + (t ? t.title : "Video") + "» no se puede reproducir aquí (YouTube lo bloqueó, código " + e.data
+    + "). Se pasa a la siguiente.", true);
+  setTimeout(() => { if (token === P.token) { advance(true); } }, 1500);
+}
+
+async function startYouTube(t, token) {
+  P.engine = "yt";
+  showStage("yt");
+  setSource("youtube");
+  const api = await loadYtApi();
+  if (token !== P.token) { return; }
+  if (api) {  // con la API oficial se sabe cuándo termina cada video y la cola sigue sola
+    if (P.yt && P.yt.loadVideoById && ytBox.querySelector("iframe")) {
+      P.yt.loadVideoById(t.id);
+      P.yt.setVolume(prefs.volume);
+      startPoll();
+      return;
+    }
+    destroyYt();
+    const holder = document.createElement("div");
+    holder.id = "yt-holder";
+    ytBox.append(holder);
+    P.yt = new window.YT.Player("yt-holder", {
+      host: "https://www.youtube-nocookie.com",
+      width: "356", height: "200", videoId: t.id,
+      playerVars: { autoplay: 1, rel: 0, playsinline: 1, origin: location.origin },
+      events: {
+        onReady: (e) => { e.target.setVolume(prefs.volume); applyPlayerSize(); startPoll(); },
+        onStateChange: ytStateChange,
+        onError: ytError,
+      },
+    });
+    applyPlayerSize();
     return;
   }
-  // lista propia: `tracks` son todos los videos a encadenar (el primero es target.id)
-  const tracks = (target.tracks || []).filter((t) => VIDEO_ID.test(t.id));
-  playing = { id: target.id || null, list: target.list || null, title: title || "",
-              tracks: tracks.length > 1 ? tracks : null };
+  // Sin la API (bloqueada o sin conexión) basta un iframe simple: no hay progreso ni paso automático.
+  destroyYt();
   const frame = document.createElement("iframe");
-  frame.src = embedUrl(playing);
+  frame.src = embedUrl(t.id);
   frame.title = "Reproductor de YouTube";
   frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
   frame.allowFullscreen = true;
   frame.referrerPolicy = "strict-origin-when-cross-origin";
   frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation allow-popups");
-  document.getElementById("player-frame").replaceChildren(frame);
-  document.getElementById("player-title").textContent = title || (target.id ? "Video" : "Lista de reproducción");
-  document.getElementById("player-open").href = watchUrl(playing);
-  document.getElementById("player-download").textContent =
-    playing.tracks || !target.id ? "Descargar la lista" : "Descargar este video";
-  const card = document.getElementById("player-card");
-  card.style.display = "block";
-  applyPlayerSize();  // con la tarjeta visible ya se puede medir el ancho disponible
-  updateSelection();
-  card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  ytBox.append(frame);
+  applyPlayerSize();
+  renderProgress(0, 0);
+  toast("No se pudo cargar el control de YouTube: usa «Siguiente» para pasar a la próxima canción.", true);
 }
 
+// ---- Cola ----
+function updatePlayerUi(t) {
+  document.getElementById("player-title").textContent = t.title;
+  document.getElementById("pb-title").textContent = t.title;
+  document.getElementById("player-open").href = watchUrl(t.id);
+  const done = !!libraryEntry(library, t.id);
+  const dl = document.getElementById("player-download");
+  dl.textContent = done ? "✓ Descargada" : "Descargar";
+  dl.dataset.empty = done ? "1" : "0";  // ya descargada: no hay nada que bajar
+  dl.disabled = done || busy;
+  document.title = "▶ " + t.title + " — Silent Download";
+  document.getElementById("pb-prev").disabled = false;
+  document.getElementById("pb-next").disabled = false;
+  renderQueue();
+  renderProgress(0, 0);
+  updateMediaSession(t);
+}
+
+async function playCurrent(gesture) {
+  const t = currentTrack();
+  if (!t) { return; }
+  const token = ++P.token;
+  stopEngines();
+  updatePlayerUi(t);
+  setSource("youtube");  // mientras se busca el archivo local
+  const loc = await locateLocal(t.id, gesture);
+  if (token !== P.token) { return; }
+  if (loc) { startLocal(t, loc); } else { startYouTube(t, token); }
+}
+
+function playTracks(tracks, start) {
+  const valid = (tracks || []).filter((t) => t && TRACK_ID.test(t.id)).slice(0, 500);
+  if (!valid.length) { return; }
+  const wanted = tracks[start] ? tracks[start].id : valid[0].id;
+  const at = Math.max(0, valid.findIndex((t) => t.id === wanted));
+  P.q = makeQueue(valid.map((t) => ({ id: t.id, title: t.title || t.id, meta: t.meta || "" })), at, prefs.shuffle, prefs.repeat);
+  setPlayerVisible(true);
+  playCurrent(true);  // viene de un clic: se puede pedir permiso para leer la carpeta
+}
+
+function finishQueue() {
+  setPlaying(false);
+  document.title = "Silent Download";
+  toast("Se terminó la cola de reproducción.");
+  renderQueue();
+}
+
+function restartCurrent() {
+  if (P.engine === "local" && P.el) { P.el.currentTime = 0; P.el.play().catch(() => {}); }
+  else if (P.engine === "yt" && P.yt && P.yt.seekTo) { P.yt.seekTo(0, true); P.yt.playVideo(); }
+  else { playCurrent(false); }
+}
+
+function advance(auto) {
+  if (!P.q) { return; }
+  const next = queueNext(P.q, auto);
+  if (next === -1) { finishQueue(); return; }
+  if (auto && next === P.q.pos) { restartCurrent(); return; }  // «repetir una»
+  P.q.pos = next;
+  playCurrent(!auto);
+}
+
+function previous() {
+  if (!P.q) { return; }
+  const r = queuePrev(P.q, mediaTimes()[0]);
+  if (r.restart) { restartCurrent(); return; }
+  P.q.pos = r.pos;
+  playCurrent(true);
+}
+
+function togglePlay(force) {
+  if (!P.q) { return; }
+  const want = typeof force === "boolean" ? force : !P.playing;
+  if (P.engine === "local" && P.el) { if (want) { P.el.play().catch(() => {}); } else { P.el.pause(); } }
+  else if (P.engine === "yt" && P.yt && P.yt.playVideo) { if (want) { P.yt.playVideo(); } else { P.yt.pauseVideo(); } }
+  else if (P.engine === "yt") { toast("Usa los controles del video de YouTube para pausar.", true); }
+  else if (want) { playCurrent(true); }
+}
+
+function seekSeconds(sec) {
+  if (!Number.isFinite(sec) || sec < 0) { return; }
+  if (P.engine === "local" && P.el) { P.el.currentTime = sec; }
+  else if (P.engine === "yt" && P.yt && P.yt.seekTo) { P.yt.seekTo(sec, true); }
+}
+
+function closePlayer() {
+  P.token++;
+  stopEngines();
+  destroyYt();
+  P.q = null;
+  setPlayerVisible(false);
+  document.title = "Silent Download";
+}
+
+function renderQueue() {
+  const ol = document.getElementById("queue-list");
+  ol.replaceChildren();
+  if (!P.q) { return; }
+  P.q.order.forEach((idx, k) => {
+    const t = P.q.tracks[idx];
+    const li = document.createElement("li");
+    if (k === P.q.pos) { li.className = "now"; li.setAttribute("aria-current", "true"); }
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = (k === P.q.pos ? "▶ " : "") + t.title;
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = libraryEntry(library, t.id) ? "⬇" : "YT";
+    b.addEventListener("click", () => { P.q.pos = k; playCurrent(true); });
+    li.append(b, tag);
+    ol.append(li);
+  });
+  document.getElementById("queue-count").textContent = P.q.order.length + (P.q.order.length === 1 ? " canción" : " canciones");
+  const cur = ol.querySelector(".now");
+  if (cur && !document.getElementById("queue-panel").hidden) { cur.scrollIntoView({ block: "nearest" }); }
+}
+
+function updateModeButtons() {
+  const sh = document.getElementById("pb-shuffle");
+  sh.setAttribute("aria-pressed", String(prefs.shuffle));
+  sh.title = prefs.shuffle ? "Aleatorio: activado" : "Aleatorio: desactivado";
+  const rp = document.getElementById("pb-repeat");
+  rp.setAttribute("aria-pressed", String(prefs.repeat !== "off"));
+  rp.textContent = prefs.repeat === "one" ? "🔂" : "🔁";
+  rp.title = "Repetir: " + (prefs.repeat === "off" ? "no" : prefs.repeat === "all" ? "toda la cola" : "una canción");
+}
+
+function updateMediaSession(t) {
+  if (!("mediaSession" in navigator)) { return; }
+  try { navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.meta || "Silent Download" }); }
+  catch (e) { /* sin soporte */ }
+  const set = (action, fn) => { try { navigator.mediaSession.setActionHandler(action, fn); } catch (e) { /* no soportada */ } };
+  set("play", () => togglePlay(true));
+  set("pause", () => togglePlay(false));
+  set("previoustrack", previous);
+  set("nexttrack", () => advance(false));
+  set("seekto", (d) => seekSeconds(d.seekTime));
+}
+
+for (const el of [audioEl, videoEl]) {
+  el.addEventListener("timeupdate", () => { if (el === P.el) { renderProgress(el.currentTime, el.duration); } });
+  el.addEventListener("durationchange", () => { if (el === P.el) { renderProgress(el.currentTime, el.duration); } });
+  el.addEventListener("play", () => { if (el === P.el) { setPlaying(true); } });
+  el.addEventListener("pause", () => { if (el === P.el && !el.ended) { setPlaying(false); } });
+  el.addEventListener("ended", () => { if (el === P.el) { setPlaying(false); advance(true); } });
+  el.addEventListener("error", () => { if (el === P.el && el.getAttribute("src")) { localFailed(); } });
+}
+
+document.getElementById("pb-play").addEventListener("click", () => togglePlay());
+document.getElementById("pb-next").addEventListener("click", () => advance(false));
+document.getElementById("pb-prev").addEventListener("click", previous);
+document.getElementById("pb-shuffle").addEventListener("click", () => {
+  prefs.shuffle = !prefs.shuffle;
+  setPref("shuffle", prefs.shuffle ? "1" : "0");
+  if (P.q) { queueSetShuffle(P.q, prefs.shuffle); renderQueue(); }
+  updateModeButtons();
+});
+document.getElementById("pb-repeat").addEventListener("click", () => {
+  prefs.repeat = nextRepeat(prefs.repeat);
+  setPref("repeat", prefs.repeat);
+  if (P.q) { P.q.repeat = prefs.repeat; }
+  updateModeButtons();
+});
+document.getElementById("pb-queue").addEventListener("click", () => {
+  const panel = document.getElementById("queue-panel");
+  panel.hidden = !panel.hidden;
+  document.getElementById("pb-queue").setAttribute("aria-expanded", String(!panel.hidden));
+  renderQueue();
+});
+document.getElementById("queue-close").addEventListener("click", () => {
+  document.getElementById("queue-panel").hidden = true;
+  document.getElementById("pb-queue").setAttribute("aria-expanded", "false");
+});
+seekEl.addEventListener("input", () => {
+  seeking = true;
+  document.getElementById("pb-cur").textContent = fmtClock(mediaTimes()[1] * seekEl.value / 1000);
+});
+seekEl.addEventListener("change", () => {
+  seeking = false;
+  const dur = mediaTimes()[1];
+  if (dur > 0) { seekSeconds(dur * seekEl.value / 1000); }
+});
+const volEl = document.getElementById("pb-vol");
+volEl.value = String(prefs.volume);
+volEl.addEventListener("input", () => {
+  prefs.volume = Number(volEl.value);
+  setPref("volume", prefs.volume);
+  audioEl.volume = videoEl.volume = prefs.volume / 100;
+  if (P.yt && P.yt.setVolume) { try { P.yt.setVolume(prefs.volume); } catch (e) { /* aún no está listo */ } }
+});
+window.addEventListener("resize", syncBarHeight);
+updateModeButtons();
+
 function downloadPlaying() {
-  if (!playing) { return; }
-  const mode = document.getElementById("mode").value;
-  if (playing.tracks) {  // lista propia reproduciéndose en video: se baja completa
-    send({ videos: playing.tracks.map((t) => ({ id: t.id, title: t.title })), mode: mode });
-  } else if (playing.id) { send({ videos: [{ id: playing.id, title: playing.title }], mode: mode }); }
-  else { sendList(watchUrl(playing), false); }
+  const t = currentTrack();
+  if (t) { send({ videos: [{ id: t.id, title: t.title }], mode: document.getElementById("mode").value }); }
 }
 
 document.getElementById("player-close").addEventListener("click", closePlayer);
 document.getElementById("player-download").addEventListener("click", downloadPlaying);
+
+// Lista de YouTube (resultado de búsqueda o URL con list=): se lee y se reproduce como cola.
+async function playYoutubeList(url, startId) {
+  try {
+    const entries = await lookup("/api/playlist?" + new URLSearchParams({ url: url }));
+    if (!entries.length) { toast("La lista está vacía.", true); return; }
+    const tracks = entries.map((e) => ({ id: e.id, title: e.title, meta: "" }));
+    playTracks(tracks, startId ? Math.max(0, tracks.findIndex((t) => t.id === startId)) : 0);
+  } catch (e) { toast(e.message, true); }
+}
+
 document.getElementById("view-url").addEventListener("click", () => {
   const target = parseYoutube(document.getElementById("url").value);
   if (!target) {
-    show("error", "Pega una URL de un video o lista de YouTube para poder verla.");
+    show("error", "Pega una URL de un video o lista de YouTube para poder reproducirla.");
     return;
   }
-  play(target, "");
+  if (target.list) {
+    playYoutubeList("https://www.youtube.com/playlist?" + new URLSearchParams({ list: target.list }), target.id);
+  } else {
+    playTracks([{ id: target.id, title: "Video " + target.id, meta: "" }], 0);
+  }
 });
 
 function sendList(url, bundle) {
@@ -1175,6 +1793,7 @@ const memoryStore = {
 };
 function listStore() { try { return window.localStorage; } catch (e) { return memoryStore; } }
 let lists = loadLists(listStore());
+let library = loadLibrary(listStore());
 let openListId = null;
 let toastTimer = null;
 let menuAnchor = null;
@@ -1202,10 +1821,39 @@ function persistLists() {
 
 function trackOf(v) { return { id: v.id, title: v.title, meta: v.meta || "" }; }
 
-// Reproducción seguida: el video encadena los siguientes con el parámetro `playlist=` del reproductor.
-function playVideoQueue(tracks, name) {
+const DOWNLOADS_ID = "__descargas__";  // lista automática: lo descargado que no está en ninguna lista
+
+function downloadsTracks() {
+  return downloadsList(library, lists).map((e) => ({ id: e.id, title: e.title, meta: "" }));
+}
+
+// Lista abierta en la biblioteca; «Descargas» no se guarda: se calcula en cada momento.
+function openList() {
+  if (openListId === DOWNLOADS_ID) { return { id: DOWNLOADS_ID, name: "Descargas", tracks: downloadsTracks(), virtual: true }; }
+  return lists.find((l) => l.id === openListId) || null;
+}
+
+function persistLibrary() {
+  if (saveLibrary(listStore(), library)) { return true; }
+  toast("No se pudo guardar la biblioteca de descargas (almacenamiento lleno o bloqueado).", true);
+  return false;
+}
+
+// Etiqueta de dónde sonará la canción: su archivo descargado o YouTube.
+function sourceTag(id) {
+  const local = !!libraryEntry(library, id);
+  const tag = document.createElement("span");
+  tag.className = "tag" + (local ? " local" : "");
+  tag.textContent = local ? "⬇ Descargada" : "YouTube";
+  return tag;
+}
+
+function playShuffled(tracks) {
   if (!tracks.length) { return; }
-  play({ id: tracks[0].id, tracks: tracks.slice(0, MAX_TRACKS) }, name || tracks[0].title);
+  prefs.shuffle = true;
+  setPref("shuffle", "1");
+  updateModeButtons();
+  playTracks(tracks, Math.floor(Math.random() * tracks.length));
 }
 
 function listButton(label, title, onClick, disabled) {
@@ -1220,7 +1868,7 @@ function countLabel(n) { return n + (n === 1 ? " canción" : " canciones"); }
 
 function renderLists() {
   document.getElementById("badge-listas").textContent = lists.length ? String(lists.length) : "";
-  const open = lists.find((l) => l.id === openListId) || null;
+  const open = openList();
   if (!open) { openListId = null; }
   document.getElementById("list-detail").style.display = open ? "block" : "none";
   document.getElementById("lists-index").style.display = open ? "none" : "block";
@@ -1233,41 +1881,52 @@ function renderLists() {
 function renderListsIndex() {
   const ul = document.getElementById("lists-index");
   ul.replaceChildren();
-  if (!lists.length) {
-    const li = document.createElement("li");
-    li.textContent = "Aún no tienes listas. Crea una con «＋ Nueva lista» o pulsa «＋ Lista» en cualquier canción.";
-    ul.append(li);
-    return;
-  }
-  lists.forEach((l) => {
+  const downloads = { id: DOWNLOADS_ID, name: "Descargas", tracks: downloadsTracks(), virtual: true };
+  [downloads, ...lists].forEach((l) => {
     const li = document.createElement("li");
     const t = document.createElement("span");
     t.className = "t";
-    t.textContent = l.name;
+    t.textContent = (l.virtual ? "⬇ " : "") + l.name;
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = countLabel(l.tracks.length);
+    meta.textContent = countLabel(l.tracks.length) + (l.virtual ? " · automática: lo descargado que no está en otra lista" : "");
     t.append(meta);
     const empty = l.tracks.length === 0;
     li.append(t,
       listButton("Abrir", "Abrir la lista " + l.name, () => { openListId = l.id; listsMsg(""); renderLists(); }),
-      listButton("▶", "Reproducir en video la lista " + l.name, () => playVideoQueue(l.tracks, l.name), empty));
+      listButton("▶", "Reproducir la lista " + l.name, () => playTracks(l.tracks, 0), empty),
+      listButton("🔀", "Reproducir en orden aleatorio la lista " + l.name, () => playShuffled(l.tracks), empty));
     ul.append(li);
   });
+  if (!lists.length) {
+    const li = document.createElement("li");
+    li.className = "hint";
+    li.textContent = "Crea tus listas con «＋ Nueva lista» o pulsa «＋ Lista» en cualquier canción. Al añadir una canción "
+      + "descargada a una lista, deja de aparecer en «Descargas» y suena desde su archivo.";
+    ul.append(li);
+  }
 }
 
 function renderListDetail(list) {
-  document.getElementById("list-title").textContent = list.name + " · " + countLabel(list.tracks.length);
+  const virtual = !!list.virtual;
+  document.getElementById("list-title").textContent = (virtual ? "⬇ " : "") + list.name + " · " + countLabel(list.tracks.length);
   document.getElementById("list-rename-form").style.display = "none";
+  document.getElementById("list-rename").hidden = virtual;
+  document.getElementById("list-delete").hidden = virtual;
   const empty = list.tracks.length === 0;
   document.getElementById("list-play-video").disabled = empty;
-  document.getElementById("list-download").dataset.empty = empty ? "1" : "0";
-  document.getElementById("list-download").disabled = empty || busy;
+  document.getElementById("list-play-shuffle").disabled = empty;
+  const dl = document.getElementById("list-download");
+  dl.hidden = virtual;  // lo de «Descargas» ya está descargado
+  dl.dataset.empty = empty ? "1" : "0";
+  dl.disabled = empty || busy;
   const ul = document.getElementById("list-tracks");
   ul.replaceChildren();
   if (empty) {
     const li = document.createElement("li");
-    li.textContent = "Esta lista está vacía. Busca canciones y pulsa «＋ Lista» para añadirlas.";
+    li.textContent = virtual
+      ? "Aún no hay descargas sueltas. Lo que descargues aparecerá aquí hasta que lo añadas a una lista."
+      : "Esta lista está vacía. Busca canciones y pulsa «＋ Lista» para añadirlas.";
     ul.append(li);
     return;
   }
@@ -1279,17 +1938,24 @@ function renderListDetail(list) {
     const text = document.createElement("span");
     text.className = "t";
     text.textContent = t.title;
-    if (t.meta) {
-      const meta = document.createElement("div");
-      meta.className = "meta";
-      meta.textContent = t.meta;
-      text.append(meta);
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    if (t.meta) { meta.append(t.meta + " "); }
+    meta.append(sourceTag(t.id));
+    text.append(meta);
+    const play = listButton("▶", "Reproducir desde «" + t.title + "» y seguir con el resto", () => playTracks(list.tracks, i));
+    if (virtual) {
+      li.append(n, text, play,
+        listButton("＋ Lista", "Añadir «" + t.title + "» a una lista", (ev) => openAddMenu(ev.currentTarget, () => [t])),
+        listButton("✕", "Olvidar «" + t.title + "» (no borra el archivo)", () => {
+          if (forgetTrack(library, t.id) && persistLibrary()) { renderLists(); }
+        }));
+    } else {
+      li.append(n, text, play,
+        listButton("↑", "Subir «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i - 1) && persistLists()) { renderLists(); } }, i === 0),
+        listButton("↓", "Bajar «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i + 1) && persistLists()) { renderLists(); } }, i === list.tracks.length - 1),
+        listButton("✕", "Quitar «" + t.title + "» de la lista", () => { if (removeTrack(lists, list.id, t.id) && persistLists()) { renderLists(); } }));
     }
-    li.append(n, text,
-      listButton("▶", "Ver en video desde «" + t.title + "» y seguir con el resto", () => playVideoQueue(list.tracks.slice(i), list.name)),
-      listButton("↑", "Subir «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i - 1) && persistLists()) { renderLists(); } }, i === 0),
-      listButton("↓", "Bajar «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i + 1) && persistLists()) { renderLists(); } }, i === list.tracks.length - 1),
-      listButton("✕", "Quitar «" + t.title + "» de la lista", () => { if (removeTrack(lists, list.id, t.id) && persistLists()) { renderLists(); } }));
     ul.append(li);
   });
 }
@@ -1382,8 +2048,8 @@ document.getElementById("list-create").addEventListener("submit", (ev) => {
 });
 document.getElementById("list-back").addEventListener("click", () => { openListId = null; listsMsg(""); renderLists(); });
 document.getElementById("list-rename").addEventListener("click", () => {
-  const list = lists.find((l) => l.id === openListId);
-  if (!list) { return; }
+  const list = openList();
+  if (!list || list.virtual) { return; }
   const form = document.getElementById("list-rename-form");
   form.style.display = "flex";
   const input = document.getElementById("list-rename-name");
@@ -1401,19 +2067,23 @@ document.getElementById("list-rename-form").addEventListener("submit", (ev) => {
   if (persistLists()) { listsMsg("Lista renombrada."); renderLists(); }
 });
 document.getElementById("list-delete").addEventListener("click", () => {
-  const list = lists.find((l) => l.id === openListId);
-  if (!list || !window.confirm("¿Eliminar la lista «" + list.name + "» y sus " + countLabel(list.tracks.length) + "?")) { return; }
+  const list = openList();
+  if (!list || list.virtual || !window.confirm("¿Eliminar la lista «" + list.name + "» y sus " + countLabel(list.tracks.length) + "?")) { return; }
   deleteList(lists, list.id);
   openListId = null;
   if (persistLists()) { listsMsg("Lista «" + list.name + "» eliminada."); renderLists(); }
 });
 document.getElementById("list-play-video").addEventListener("click", () => {
-  const list = lists.find((l) => l.id === openListId);
-  if (list) { playVideoQueue(list.tracks, list.name); }
+  const list = openList();
+  if (list) { playTracks(list.tracks, 0); }
+});
+document.getElementById("list-play-shuffle").addEventListener("click", () => {
+  const list = openList();
+  if (list) { playShuffled(list.tracks); }
 });
 document.getElementById("list-download").addEventListener("click", () => {
-  const list = lists.find((l) => l.id === openListId);
-  if (list && list.tracks.length) {
+  const list = openList();
+  if (list && !list.virtual && list.tracks.length) {
     send({ videos: list.tracks.map((t) => ({ id: t.id, title: t.title })), mode: document.getElementById("mode").value });
   }
 });
@@ -1421,12 +2091,79 @@ document.getElementById("add-selected").addEventListener("click", (ev) => {
   openAddMenu(ev.currentTarget, () => [...selected].sort((a, b) => a - b).map((i) => trackOf(view[i])));
 });
 document.getElementById("player-add").addEventListener("click", (ev) => {
-  if (!playing) { return; }
-  openAddMenu(ev.currentTarget, () => playing.tracks ? playing.tracks : (playing.id ? [{ id: playing.id, title: playing.title }] : []));
+  const t = currentTrack();
+  if (t) { openAddMenu(ev.currentTarget, () => [t]); }
 });
 window.addEventListener("storage", (ev) => {  // otra pestaña cambió las listas
   if (ev.key === LISTS_KEY) { lists = loadLists(listStore()); renderLists(); }
+  if (ev.key === LIB_KEY) { library = loadLibrary(listStore()); renderLists(); }
 });
+// Una descarga terminada entra en la biblioteca: aparece en «Descargas» (si no está en una lista) y, de ahí
+// en adelante, suena desde su archivo en lugar de YouTube.
+function recordDownload(name) {
+  const parsed = parseDownloadName(name);
+  if (!parsed) { return; }
+  const r = upsertFiles(library, [parsed], Date.now());
+  if ((r.added || r.updated) && persistLibrary()) { renderLists(); }
+}
+
+async function folderGranted(ask) {
+  if (!folder) { return false; }
+  try {
+    let perm = await folder.queryPermission({ mode: "readwrite" });
+    if (perm !== "granted" && ask) { perm = await folder.requestPermission({ mode: "readwrite" }); }
+    return perm === "granted";
+  } catch (e) { return false; }
+}
+
+// Reconoce en la carpeta elegida las canciones ya descargadas («Título [id].ext»), también las de antes.
+async function scanFolder(ask, quiet) {
+  if (!folder) {
+    if (!quiet) { toast("Primero elige una carpeta en «Descargas → Dónde se guardan los archivos».", true); }
+    return;
+  }
+  if (!(await folderGranted(ask))) {
+    if (!quiet) { toast("Permite el acceso a la carpeta para buscar tus descargas.", true); }
+    return;
+  }
+  const found = [];
+  try {
+    for await (const [name, handle] of folder.entries()) {
+      const parsed = handle.kind === "file" ? parseDownloadName(name) : null;
+      if (!parsed) { continue; }
+      let at = Date.now();
+      try { at = (await handle.getFile()).lastModified; } catch (e) { /* se usa la hora actual */ }
+      found.push(Object.assign(parsed, { at }));
+    }
+  } catch (e) {
+    if (!quiet) { toast("No se pudo leer la carpeta.", true); }
+    return;
+  }
+  const r = upsertFiles(library, found, Date.now());
+  if ((r.added || r.updated) && persistLibrary()) { renderLists(); }
+  if (!quiet) {
+    toast(found.length
+      ? "Carpeta revisada: " + found.length + " archivos reconocidos (" + r.added + " canciones nuevas)."
+      : "No se encontraron descargas de esta app en la carpeta.", !found.length);
+  }
+}
+
+// Navegadores sin acceso permanente a carpetas: se vincula en solo lectura hasta cerrar la página.
+document.getElementById("lib-link-btn").addEventListener("click", () => document.getElementById("lib-link").click());
+document.getElementById("lib-link").addEventListener("change", (ev) => {
+  const found = [];
+  for (const f of ev.target.files) {
+    const parsed = parseDownloadName(f.name);
+    if (parsed) { linkedFiles.set(f.name, f); found.push(Object.assign(parsed, { at: f.lastModified })); }
+  }
+  ev.target.value = "";
+  const r = upsertFiles(library, found, Date.now());
+  if ((r.added || r.updated) && persistLibrary()) { renderLists(); }
+  toast(found.length ? found.length + " archivos vinculados (" + r.added + " canciones nuevas)." : "No se encontraron descargas de esta app en esa carpeta.", !found.length);
+});
+document.getElementById("lib-scan").addEventListener("click", () => scanFolder(true, false));
+document.getElementById("lib-scan").hidden = !folderSupported;
+document.getElementById("lib-link-btn").hidden = folderSupported;
 renderLists();
 
 const HIST_LABELS = { done: "Completada", error: "Con error" };
@@ -1503,6 +2240,7 @@ async function initFolder() {
     folder = (await dbGet("folder")) || null;
   }
   await updateFolderUi();
+  scanFolder(false, true);  // al abrir: si ya hay permiso, se actualiza la biblioteca sin avisos
 }
 
 document.querySelectorAll("input[name=dest]").forEach((r) => r.addEventListener("change", () => {
@@ -1678,7 +2416,7 @@ class DownloadState:
                 return "busy", None, self.mode, None
             self.state, self.message = "queued", None
             self.ticket, self.new_job = ticket, False
-            self.items[i].update(state="pending", message=None, progress=0)
+            self.items[i].update(state="pending", message=None, progress=0, file=None)
             return "ok", self.item_urls[i], self.mode, self.root
 
     def set_root(self, root: Path) -> None:
@@ -1715,7 +2453,7 @@ class DownloadState:
     def set_items(self, entries: list[downloader.PlaylistEntry]) -> None:
         with self.lock:
             self.items = [
-                {"title": e.title, "state": "pending", "message": None, "progress": 0}
+                {"id": e.id, "title": e.title, "state": "pending", "message": None, "progress": 0, "file": None}
                 for e in entries
             ]
             self.item_urls = [e.url for e in entries]
@@ -1732,6 +2470,7 @@ class DownloadState:
                 item["progress"] = 100
             if path is not None:
                 self.item_paths[i] = path
+                item["file"] = path.name  # solo el nombre: la biblioteca del navegador lo usa para reconocerlo
 
     def summary(self) -> tuple[int, int]:
         with self.lock:

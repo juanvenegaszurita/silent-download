@@ -46,7 +46,8 @@ def test_page_has_lists_section_and_add_controls():
         assert marker in html
 
 
-def test_continuous_video_uses_official_playlist_parameter():
+def test_lists_play_through_the_unified_queue():
     html = page_source()
-    assert 'q.set("playlist", target.tracks.slice(1).map((t) => t.id).join(","))' in html
-    assert "watch_videos" in html  # «Abrir en YouTube» de una lista propia
+    assert "playTracks(list.tracks, i)" in html  # desde una canción, y sigue con el resto
+    assert "playTracks(list.tracks, 0)" in html
+    assert "playShuffled(list.tracks)" in html
