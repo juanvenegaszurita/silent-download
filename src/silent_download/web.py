@@ -80,10 +80,38 @@ applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 </script>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem;
+  body { font-family: system-ui, sans-serif; max-width: 46rem; margin: 1rem auto 2rem; padding: 0 1rem;
          background: var(--color-bg); color: var(--color-text); }
-  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-  h1 { margin: 0; color: var(--color-primary); }
+  [hidden] { display: none !important; }
+  header.top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .25rem 0 .75rem; }
+  h1 { margin: 0; color: var(--color-primary); font-size: 1.6rem; }
+  .card > h2:first-child { font-size: 1.05rem; margin: 1rem 0 .2rem; }
+  .empty { color: var(--color-text-muted); margin: .6rem 0 0; }
+  /* Pestañas: barra fija arriba; el reproductor queda fuera para que siga sonando al cambiar de pestaña */
+  .tabbar { position: sticky; top: 0; z-index: 15; background: var(--color-bg); display: flex; flex-wrap: wrap;
+            align-items: flex-end; justify-content: space-between; gap: .4rem .8rem; padding-top: .4rem;
+            border-bottom: 1px solid var(--color-border); }
+  .tabs { display: flex; gap: .2rem; flex-wrap: wrap; }
+  .tabs button[role=tab] { margin: 0 0 -1px; padding: .6rem 1rem; font-weight: 600; background: transparent;
+           color: var(--color-text-muted); border: 1px solid transparent; border-bottom: 0; border-radius: .5rem .5rem 0 0; }
+  .tabs button[role=tab]:hover { color: var(--color-text); background: var(--color-surface-2); }
+  .tabs button[role=tab][aria-selected=true] { background: var(--color-surface); color: var(--color-primary);
+           border-color: var(--color-border); border-bottom: 1px solid var(--color-surface); }
+  .badge { display: inline-block; min-width: 1.3rem; padding: 0 .4rem; margin-left: .2rem; border-radius: 1rem;
+           background: var(--color-primary); color: rgb(var(--c-on-primary)); font-size: .75rem; line-height: 1.3rem; text-align: center; }
+  .badge:empty { display: none; } .badge.err { background: rgb(var(--c-error)); color: rgb(var(--c-on-error)); }
+  .format { display: flex; align-items: center; gap: .4rem; padding-bottom: .4rem; }
+  .format label { margin: 0; font-size: .9rem; } .format select { width: auto; padding: .35rem .5rem; }
+  .panel > .card:first-child { margin-top: 1rem; }
+  #player-card[data-mode=audio]:not([data-compact]) { position: sticky; top: var(--tabbar-h, 3.2rem); z-index: 14; }
+  #current, #history { scroll-margin-top: calc(var(--tabbar-h, 3rem) + .6rem); }
+  .row.actions { flex-wrap: wrap; } .row.actions button { margin-top: .6rem; }
+  #player-card[data-mode=audio] > small { display: none; }  /* la ayuda solo sirve con el video */
+  @media (max-width: 30rem) {
+    .tabs button[role=tab] { padding: .55rem .6rem; font-size: .9rem; }
+    #player-card button { padding: .25rem .5rem; font-size: .85rem; }
+    #player-card a { font-size: .85rem; }
+  }
   label { display: block; margin-top: 1rem; font-weight: 600; }
   label.check { font-weight: normal; }
   input[type=text], select { width: 100%; padding: .5rem; box-sizing: border-box; color: var(--color-text);
@@ -136,20 +164,19 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   #result-list button.view { padding: .2rem .6rem; }
   #search-msg { margin-top: .6rem; color: var(--color-text-muted); }
   #search-msg.err { color: rgb(var(--c-error)); }
-  #result-list { list-style: none; padding: 0; margin: .5rem 0 0; max-height: 22rem; overflow-y: auto; }
+  #result-list { list-style: none; padding: 0; margin: .5rem 0 0; max-height: 55vh; overflow-y: auto; }
   #result-list li { display: flex; gap: .6rem; align-items: center; padding: .45rem 0; border-bottom: 1px solid var(--color-border); }
   #result-list .t { flex: 1; overflow-wrap: anywhere; }
   #result-list .meta { color: var(--color-text-muted); font-size: .85rem; }
   #result-list button { margin: 0; padding: .2rem .6rem; }
   #selection-bar button { margin: 0; padding: .4rem .8rem; }
-  #status { margin-top: 1.5rem; padding: .8rem; border-radius: .4rem; display: none; }
+  #status { margin-top: .8rem; padding: .8rem; border-radius: .4rem; display: none; }
   .running { background: rgb(var(--c-tertiary-fixed) / 35%); color: var(--color-text); border: 1px solid rgb(var(--c-tertiary)); }
   .done { background: rgb(var(--c-primary-container) / 25%); color: var(--color-text); border: 1px solid rgb(var(--c-primary)); }
   .error { background: rgb(var(--c-error-container)); color: rgb(var(--c-on-error-container)); border: 1px solid rgb(var(--c-error)); }
   small, .legal { color: var(--color-text-muted); }
   progress { accent-color: var(--color-primary); }
   a { color: var(--color-primary); }
-  #history h2 { font-size: 1.1rem; margin: 1.5rem 0 0; }
   #history-list { list-style: none; padding: 0; margin: .5rem 0 0; }
   #history-list li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid var(--color-border); }
   #history-list .t { flex: 1; overflow-wrap: anywhere; }
@@ -163,35 +190,26 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 </style>
 </head>
 <body>
-<header>
+<header class="top">
   <h1>Silent Download</h1>
   <button type="button" id="theme-toggle" aria-label="Cambiar tema"></button>
 </header>
-<div class="card">
-  <label for="mode">Formato de la descarga</label>
-  <select id="mode" name="mode">
-    <option value="video">Video (MP4)</option>
-    <option value="audio">Audio (MP3)</option>
-  </select>
-  <div id="folder-box" style="display:none">
-    <label>Guardar en</label>
-    <label class="check"><input type="radio" name="dest" value="device" checked> Descarga normal del navegador</label>
-    <label class="check"><input type="radio" name="dest" value="folder" id="dest-folder"> Una carpeta de mi equipo</label>
-    <div id="folder-options" style="display:none">
-      <div class="row">
-        <span id="folder-name"></span>
-        <button type="button" id="folder-pick">Elegir carpeta</button>
-        <button type="button" id="folder-grant" style="display:none">Permitir acceso</button>
-        <button type="button" id="folder-forget" style="display:none">Olvidar</button>
-      </div>
-      <small>Cada archivo se guarda directamente en esa carpeta. Si eliges la carpeta de
-      <em>Google Drive para escritorio</em>, se sube a tu Drive solo. La página solo escribe en la carpeta
-      que elijas; el navegador te pedirá permiso.</small>
-    </div>
-    <div id="folder-msg" role="status" aria-live="polite"></div>
+<div class="tabbar">
+  <div class="tabs" role="tablist" aria-label="Secciones">
+    <button type="button" role="tab" id="tab-btn-buscar" aria-controls="tab-buscar" aria-selected="true" data-tab="buscar">
+      <span aria-hidden="true">🔎</span> Buscar</button>
+    <button type="button" role="tab" id="tab-btn-listas" aria-controls="tab-listas" aria-selected="false" tabindex="-1" data-tab="listas">
+      <span aria-hidden="true">🎵</span> Mis listas <span class="badge" id="badge-listas"></span></button>
+    <button type="button" role="tab" id="tab-btn-descargas" aria-controls="tab-descargas" aria-selected="false" tabindex="-1" data-tab="descargas">
+      <span aria-hidden="true">⬇</span> Descargas <span class="badge" id="badge-descargas"></span></button>
   </div>
-  <small id="folder-unsupported" style="display:none">Elegir una carpeta solo está disponible en Chrome o
-  Edge con HTTPS. En este navegador los archivos van a la carpeta de descargas (puedes cambiarla en sus ajustes).</small>
+  <div class="format">
+    <label for="mode">Formato</label>
+    <select id="mode" name="mode" title="Formato de las descargas">
+      <option value="video">Video (MP4)</option>
+      <option value="audio">Audio (MP3)</option>
+    </select>
+  </div>
 </div>
 <section class="card" id="player-card" style="display:none">
   <div class="row between">
@@ -221,6 +239,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <small>El video usa el reproductor de YouTube, que se carga desde sus servidores al pulsar «▶ Ver». En «Solo
   audio» el servidor te reenvía únicamente el sonido (sin imagen). Si un video no se reproduce, ábrelo en YouTube.</small>
 </section>
+<main>
+<section class="panel" role="tabpanel" id="tab-buscar" aria-labelledby="tab-btn-buscar">
 <section class="card" id="search-section">
   <form id="search-form">
     <label for="q">Buscar en YouTube</label>
@@ -250,6 +270,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     </div>
   </div>
 </section>
+</section>
+<section class="panel" role="tabpanel" id="tab-listas" aria-labelledby="tab-btn-listas" hidden>
 <section class="card" id="lists-section">
   <div class="row between">
     <strong>Mis listas de reproducción</strong>
@@ -286,10 +308,11 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <ul id="list-tracks"></ul>
   </div>
 </section>
-<div id="add-menu" role="dialog" aria-label="Añadir a una lista" style="display:none"></div>
-<div id="toast" role="status" aria-live="polite" style="display:none"></div>
+</section>
+<section class="panel" role="tabpanel" id="tab-descargas" aria-labelledby="tab-btn-descargas" hidden>
 <form id="form" class="card">
-  <label for="url">…o pega la URL de un video o lista</label>
+  <h2>Descargar desde un enlace</h2>
+  <label for="url">URL de un video o de una lista de YouTube</label>
   <input type="text" id="url" name="url" placeholder="https://youtu.be/..." autocomplete="off">
   <label class="check"><input type="checkbox" id="playlist" name="playlist"> Es una lista de reproducción</label>
   <label class="check"><input type="checkbox" id="bundle" name="bundle"> Juntar todo en un único ZIP (listas)</label>
@@ -297,16 +320,47 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <button type="button" id="view-url">▶ Ver</button>
   <button type="button" id="listen-url">🎧 Escuchar</button>
 </form>
-<div id="status" role="status" aria-live="polite"></div>
-<progress id="bar" max="100" value="0" style="display:none;width:100%;margin-top:.5rem"></progress>
-<button type="button" id="zip-btn" style="display:none">Descargar todo en un ZIP</button>
-<button type="button" id="retry-all" style="display:none">Reintentar</button>
-<button type="button" id="cancel-queued" style="display:none">Salir de la cola</button>
-<ul id="items"></ul>
-<section id="history" style="display:none">
+<section class="card" id="current">
+  <h2>Descarga actual</h2>
+  <p class="empty" id="current-empty">No hay ninguna descarga en curso. Pega un enlace arriba o usa «Descargar» en el buscador o en tus listas.</p>
+  <div id="status" role="status" aria-live="polite"></div>
+  <progress id="bar" max="100" value="0" style="display:none;width:100%;margin-top:.5rem"></progress>
+  <div class="row actions">
+    <button type="button" id="zip-btn" style="display:none">Descargar todo en un ZIP</button>
+    <button type="button" id="retry-all" style="display:none">Reintentar</button>
+    <button type="button" id="cancel-queued" style="display:none">Salir de la cola</button>
+  </div>
+  <ul id="items"></ul>
+</section>
+<section class="card" id="history" style="display:none">
   <h2>Historial de esta sesión</h2>
   <ul id="history-list"></ul>
 </section>
+<div class="card" id="save-options">
+  <h2>Dónde se guardan los archivos</h2>
+  <div id="folder-box" style="display:none">
+    <label class="check"><input type="radio" name="dest" value="device" checked> Descarga normal del navegador</label>
+    <label class="check"><input type="radio" name="dest" value="folder" id="dest-folder"> Una carpeta de mi equipo</label>
+    <div id="folder-options" style="display:none">
+      <div class="row">
+        <span id="folder-name"></span>
+        <button type="button" id="folder-pick">Elegir carpeta</button>
+        <button type="button" id="folder-grant" style="display:none">Permitir acceso</button>
+        <button type="button" id="folder-forget" style="display:none">Olvidar</button>
+      </div>
+      <small>Cada archivo se guarda directamente en esa carpeta. Si eliges la carpeta de
+      <em>Google Drive para escritorio</em>, se sube a tu Drive solo. La página solo escribe en la carpeta
+      que elijas; el navegador te pedirá permiso.</small>
+    </div>
+    <div id="folder-msg" role="status" aria-live="polite"></div>
+  </div>
+  <small id="folder-unsupported" style="display:none">Elegir una carpeta solo está disponible en Chrome o
+  Edge con HTTPS. En este navegador los archivos van a la carpeta de descargas (puedes cambiarla en sus ajustes).</small>
+</div>
+</section>
+</main>
+<div id="add-menu" role="dialog" aria-label="Añadir a una lista" style="display:none"></div>
+<div id="toast" role="status" aria-live="polite" style="display:none"></div>
 <p class="legal">Usa la herramienta solo con contenido propio o que tengas derecho a descargar,
 y respeta los términos de servicio de YouTube. Los archivos se guardan en tu equipo (en la carpeta de descargas o en la que elijas).</p>
 <script>
@@ -560,8 +614,40 @@ function renderItems(items, busy, bundle) {
   });
 }
 
+// Insignia de la pestaña «Descargas»: progreso, cola o resultado sin tener que abrirla.
+let currentTab = "buscar";
+let lastSnap = null;
+let badgeSeen = "";
+
+function snapKey(s) { return s.job + ":" + s.state; }
+
+function updateDownloadsBadge(s) {
+  lastSnap = s;
+  const el = document.getElementById("badge-descargas");
+  const items = s.items || [];
+  const finished = s.state === "done" || s.state === "error";
+  if (finished && (currentTab === "descargas" || badgeSeen === snapKey(s))) {  // ya visto: se limpia
+    badgeSeen = snapKey(s);
+    el.textContent = "";
+    return;
+  }
+  let text = "";
+  let label = "";
+  if (s.state === "running") {
+    text = s.playlist && items.length ? items.filter((i) => i.state === "done").length + "/" + items.length : (s.progress || 0) + "%";
+    label = "Descarga en curso " + text;
+  } else if (s.state === "queued") { text = "⏳"; label = "Descarga en cola"; }
+  else if (s.state === "done") { text = "✓"; label = "Descarga terminada"; }
+  else if (s.state === "error") { text = "!"; label = "Descarga con error"; }
+  el.textContent = text;
+  el.className = "badge" + (s.state === "error" ? " err" : "");
+  if (label) { el.setAttribute("aria-label", label); } else { el.removeAttribute("aria-label"); }
+}
+
 function render(s) {
   const items = s.items || [];
+  updateDownloadsBadge(s);
+  document.getElementById("current-empty").hidden = s.state !== "idle";
   // al ver por primera vez una descarga terminada se refresca el historial (puede acabar entre dos sondeos)
   if ((s.state === "done" || s.state === "error") && s.job !== historyJob) { historyJob = s.job; loadHistory(); }
   currentJob = s.job || 0;
@@ -649,6 +735,9 @@ form.addEventListener("submit", (ev) => {
 });
 
 async function send(body) {
+  // el progreso y los errores se ven en «Descargas»: se pasa allí desde cualquier pestaña
+  showTab("descargas");
+  document.getElementById("current").scrollIntoView({ behavior: "smooth", block: "start" });
   lastBody = body;
   try { sessionStorage.setItem("lastBody", JSON.stringify(body)); } catch (e) { /* sin almacenamiento */ }
   setRetry(false);
@@ -974,6 +1063,7 @@ function audioMsg(text, isError) {
 function setModeButtons(mode) {
   document.getElementById("mode-video").setAttribute("aria-pressed", String(mode === "video"));
   document.getElementById("mode-audio").setAttribute("aria-pressed", String(mode === "audio"));
+  document.getElementById("player-card").dataset.mode = mode;  // en audio el reproductor queda fijo al navegar
 }
 
 // ---- Híbrido: si el servidor no puede enviar el audio, la pista pasa al reproductor compacto de YouTube ----
@@ -1010,6 +1100,7 @@ function destroyCompact() {
   box.replaceChildren();
   box.style.display = "none";
   audioEl.style.display = "";
+  delete document.getElementById("player-card").dataset.compact;
 }
 
 async function startCompact(id) {
@@ -1020,6 +1111,7 @@ async function startCompact(id) {
   audioEl.style.display = "none";
   const box = document.getElementById("compact-frame");
   box.style.display = "block";
+  document.getElementById("player-card").dataset.compact = "1";  // con video visible ya no se fija arriba
   const api = await loadYtApi();
   if (token !== compactToken) { return; }
   if (api && ytPlayer && ytPlayer.loadVideoById) { ytPlayer.loadVideoById(id); return; }
@@ -1306,6 +1398,7 @@ function listButton(label, title, onClick, disabled) {
 function countLabel(n) { return n + (n === 1 ? " canción" : " canciones"); }
 
 function renderLists() {
+  document.getElementById("badge-listas").textContent = lists.length ? String(lists.length) : "";
   const open = lists.find((l) => l.id === openListId) || null;
   if (!open) { openListId = null; }
   document.getElementById("list-detail").style.display = open ? "block" : "none";
@@ -1551,6 +1644,44 @@ async function loadHistory() {
 
 let historyJob = 0;  // última descarga terminada cuyo historial ya se cargó
 loadHistory();
+// ---- Pestañas ----
+const TABS = ["buscar", "listas", "descargas"];
+const tabBar = document.querySelector(".tabbar");
+
+function showTab(name, focus) {
+  if (!TABS.includes(name)) { name = "buscar"; }
+  currentTab = name;
+  TABS.forEach((t) => {
+    const btn = document.getElementById("tab-btn-" + t);
+    const on = t === name;
+    btn.setAttribute("aria-selected", String(on));
+    btn.tabIndex = on ? 0 : -1;
+    document.getElementById("tab-" + t).hidden = !on;
+    if (on && focus) { btn.focus(); }
+  });
+  if (name === "descargas" && lastSnap) { updateDownloadsBadge(lastSnap); }  // al abrirla, el resultado ya está visto
+  closeAddMenu();
+  if (location.hash !== "#" + name) { history.replaceState(null, "", "#" + name); }
+}
+
+function syncTabbarHeight() {
+  document.documentElement.style.setProperty("--tabbar-h", tabBar.offsetHeight + "px");
+}
+
+document.querySelectorAll(".tabs button[role=tab]").forEach((b) => b.addEventListener("click", () => {
+  showTab(b.dataset.tab);
+  window.scrollTo({ top: 0 });
+}));
+document.querySelector(".tabs").addEventListener("keydown", (ev) => {
+  const at = TABS.indexOf(currentTab);
+  const moves = { ArrowRight: (at + 1) % TABS.length, ArrowLeft: (at + TABS.length - 1) % TABS.length, Home: 0, End: TABS.length - 1 };
+  if (ev.key in moves) { ev.preventDefault(); showTab(TABS[moves[ev.key]], true); }
+});
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+window.addEventListener("resize", syncTabbarHeight);
+showTab(location.hash.slice(1));
+syncTabbarHeight();
+
 async function initFolder() {
   if (folderSupported) {
     try { document.getElementById("dest-folder").checked = localStorage.getItem("dest") === "folder"; }

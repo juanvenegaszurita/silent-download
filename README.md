@@ -45,6 +45,12 @@ pytest
 
 ## Interfaz web
 Formulario para pedir descargas desde el navegador (URL, video o audio), con estado y errores claros. El servidor descarga a un directorio temporal y entrega el archivo al navegador de quien lo pidió (se guarda en su equipo, en su carpeta de descargas); luego lo borra del servidor.
+**Organización de la interfaz** (pestañas fijas arriba, con teclado ←/→/Inicio/Fin y enlace directo `/#buscar`, `/#listas`, `/#descargas`):
+- 🔎 **Buscar**: buscador de videos y listas de YouTube, con ▶ Ver, 🎧 solo audio, ＋ Lista y selección múltiple.
+- 🎵 **Mis listas**: tus listas de reproducción (crear, editar, reproducir seguido). La insignia muestra cuántas tienes.
+- ⬇ **Descargas**: descargar desde un enlace, descarga actual con progreso, historial de la sesión y dónde se guardan los archivos. Su insignia muestra el avance (`45%`, `2/5`), la cola (⏳) o el resultado (✓ / !) aunque estés en otra pestaña, y cualquier botón «Descargar» te lleva a esta pestaña.
+- Siempre visibles: el selector de **Formato** (MP4/MP3), el **reproductor** (fuera de las pestañas: el audio sigue sonando al cambiar de pestaña y en modo audio queda fijo bajo la barra) y el botón de tema.
+
 ```bash
 silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
 ```
