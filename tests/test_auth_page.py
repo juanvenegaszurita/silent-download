@@ -132,3 +132,38 @@ def test_lists_sync_logic_with_node():
         assert forbidden not in sync
     result = subprocess.run(["node", "-e", lists_data + sync + SYNC_CASES], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "OK" in result.stdout, result.stdout + result.stderr
+
+
+WIPE_CASES = r"""
+const assert = require("assert");
+const keys = ["theme", "sd.volume", "sd.lists.v1", "dest", "sd.legacyHandled", "u1.sd.library.v1", "u1.lists.synced", "u10.sd.resume", "u2.dest", "otra"];
+// sin login: solo lo de la app (nunca el tema ni claves ajenas)
+assert.deepStrictEqual(wipeKeys(keys, "", false), ["sd.volume", "sd.lists.v1", "dest", "sd.legacyHandled"]);
+// con login: solo las del usuario, sin confundir u1. con u10.
+assert.deepStrictEqual(wipeKeys(keys, "u1.", true), ["u1.sd.library.v1", "u1.lists.synced"]);
+assert.deepStrictEqual(wipeKeys(keys, "u10.", true), ["u10.sd.resume"]);
+assert.deepStrictEqual(wipeKeys(keys, "u3.", true), []);
+assert.deepStrictEqual(wipeKeys(keys, "", true), []);   // sin prefijo nunca se borra «todo» por error
+console.log("OK");
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node no está instalado")
+def test_wipe_only_touches_the_users_own_keys():
+    block = html().split("// <wipe-data>", 1)[1].split("// </wipe-data>", 1)[0]
+    for forbidden in ("document.", "window.", "localStorage"):
+        assert forbidden not in block
+    result = subprocess.run(["node", "-e", block + WIPE_CASES], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and "OK" in result.stdout, result.stdout + result.stderr
+
+
+def test_wipe_dialog_is_wired_and_explains_what_it_keeps():
+    page = html()
+    for marker in ('id="wipe-open"', 'id="wipe-dialog"', 'id="account-wipe"', "removeEntry(APP_DIR, { recursive: true })",
+                   "wipeKeys(Object.keys(localStorage), UP, ME.auth)", "sessionStorage.clear()", "dbSet(FOLDER_KEY, undefined)",
+                   "No se puede deshacer", "no se tocan", "closePlayer();  // suelta"):
+        assert marker in page, marker
+    assert 'localStorage.clear()' not in page  # nunca se borra todo el almacenamiento (es de todos los usuarios del navegador)
+    # lo irreversible del servidor exige marcarlo a propósito y confirmar
+    assert 'id="wipe-server"' in page and '<input type="checkbox" id="wipe-server">' in page and "Borrar para siempre" not in page.split("wipe-server")[0]
+    assert "window.confirm(\"¿Borrar para siempre todas tus listas de la cuenta?" in page

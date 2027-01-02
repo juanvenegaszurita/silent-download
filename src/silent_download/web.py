@@ -474,6 +474,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   </div>
   <small id="folder-unsupported" style="display:none">Elegir una carpeta solo está disponible en Chrome o
   Edge con HTTPS. En este navegador los archivos van a la carpeta de descargas (puedes cambiarla en sus ajustes).</small>
+  <div class="row"><button type="button" id="wipe-open">🧹 Limpiar los datos de este dispositivo…</button></div>
 </div>
 </section>
 </main>
@@ -506,7 +507,21 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     </form>
     <div id="admin-msg" role="status"></div>
   </section>
-  <div class="row"><button type="button" id="logout-btn">Cerrar sesión</button> <button type="button" id="account-close">Cerrar</button></div>
+  <div class="row"><button type="button" id="logout-btn">Cerrar sesión</button> <button type="button" id="account-wipe">🧹 Limpiar datos…</button> <button type="button" id="account-close">Cerrar</button></div>
+</dialog>
+<dialog id="wipe-dialog" aria-labelledby="wipe-title">
+  <h3 id="wipe-title">Limpiar los datos de este dispositivo</h3>
+  <p class="muted">Elige qué borrar. <b>No se puede deshacer.</b> Los archivos que guardaste en una carpeta tuya o en la carpeta de Descargas del teléfono no se tocan.</p>
+  <form id="wipe-form" autocomplete="off">
+    <label class="check"><input type="checkbox" id="wipe-app" checked> <span><strong>Biblioteca de la app</strong>: las canciones y videos guardados dentro del navegador (dejarán de sonar sin internet)</span></label>
+    <label class="check"><input type="checkbox" id="wipe-local" checked> <span><strong>Datos guardados aquí</strong>: copia local de listas, biblioteca de descargas, posiciones para retomar, volumen, velocidad y preferencias</span></label>
+    <label class="check"><input type="checkbox" id="wipe-folder" checked> <span><strong>Carpeta elegida</strong>: la app la olvida (sus archivos se quedan donde están)</span></label>
+    <label class="check"><input type="checkbox" id="wipe-cache" checked> <span><strong>Copia de la aplicación</strong> para abrirla sin conexión (se vuelve a guardar al abrirla con internet)</span></label>
+    <label class="check" id="wipe-server-row" hidden><input type="checkbox" id="wipe-server"> <span><strong>Mis listas en la cuenta</strong> (en el servidor): se borran para siempre en todos tus dispositivos y se dejan de compartir. Si no la marcas, tus listas vuelven a bajarse de la cuenta.</span></label>
+    <small id="wipe-usage"></small>
+    <div id="wipe-msg" role="status"></div>
+    <div class="row"><button type="submit" id="wipe-go" class="primary">Borrar lo marcado</button> <button type="button" id="wipe-cancel">Cancelar</button></div>
+  </form>
 </dialog>
 <dialog id="share-dialog" aria-labelledby="share-title">
   <h3 id="share-title">Compartir lista</h3>
@@ -1311,6 +1326,14 @@ function moveTrack(lists, id, from, to) {
   return true;
 }
 // </lists-data>
+
+// <wipe-data>
+// Qué claves del almacenamiento local pertenecen al usuario (y se borran al limpiar). Con login llevan su prefijo; sin login son
+// las «sd.*» y «dest». Nunca el tema (es del dispositivo) ni lo de otros usuarios que usen el mismo navegador.
+function wipeKeys(keys, prefix, auth) {
+  return keys.filter((k) => (auth ? prefix !== "" && k.startsWith(prefix) : k.startsWith("sd.") || k === "dest"));
+}
+// </wipe-data>
 
 // <lists-sync>
 // Qué enviar al servidor (solo lo que cambió) y cómo leer las listas que me compartieron. Lógica pura, probada con Node.
@@ -3301,6 +3324,74 @@ if (ME.auth) {
   document.getElementById("admin-reset-cancel").addEventListener("click", () => { document.getElementById("admin-reset").hidden = true; });
 }
 boot();
+
+// ---- Limpiar los datos de este dispositivo ----
+const wipeDialog = document.getElementById("wipe-dialog");
+
+async function openWipe() {
+  document.getElementById("wipe-msg").textContent = "";
+  document.getElementById("wipe-msg").className = "";
+  document.getElementById("wipe-server-row").hidden = !ME.auth;
+  document.getElementById("wipe-server").checked = false;
+  document.getElementById("wipe-app").parentElement.hidden = !appSupported;
+  document.getElementById("wipe-folder").parentElement.hidden = !folderSupported;
+  try {
+    const est = await navigator.storage.estimate();
+    document.getElementById("wipe-usage").textContent = "Espacio usado por este sitio en este dispositivo: " + fmtBytes(est.usage) + ".";
+  } catch (e) { document.getElementById("wipe-usage").textContent = ""; }
+  wipeDialog.showModal();
+}
+
+async function wipeData(opts) {
+  const failed = [];
+  closePlayer();  // suelta los archivos que estén sonando
+  if (opts.server && ME.auth) {
+    try {
+      for (const l of lists.slice()) { await apiJson("DELETE", "/api/lists/" + encodeURIComponent(l.id)); }
+    } catch (e) { failed.push("las listas de la cuenta (" + e.message + ")"); }
+  }
+  if (opts.app && appSupported) {
+    try { await (await navigator.storage.getDirectory()).removeEntry(APP_DIR, { recursive: true }); }
+    catch (e) { if (!e || e.name !== "NotFoundError") { failed.push("la biblioteca de la app"); } }
+  }
+  try {
+    const removeKeys = new Set(opts.local ? wipeKeys(Object.keys(localStorage), UP, ME.auth) : []);
+    if (opts.server && ME.auth) { removeKeys.add(UP + LISTS_KEY); removeKeys.add(UP + "lists.synced"); }  // que no se vuelvan a subir
+    for (const k of removeKeys) { localStorage.removeItem(k); }
+    sessionStorage.clear();
+  } catch (e) { failed.push("los datos guardados en el navegador"); }
+  if (opts.folder && folderSupported) { try { await dbSet(FOLDER_KEY, undefined); folder = null; } catch (e) { failed.push("la carpeta elegida"); } }
+  if (opts.cache) {
+    try { for (const k of await caches.keys()) { if (k.startsWith("sd-shell-")) { await caches.delete(k); } } } catch (e) { failed.push("la copia de la aplicación"); }
+  }
+  return failed;
+}
+
+document.getElementById("wipe-open").addEventListener("click", openWipe);
+document.getElementById("wipe-cancel").addEventListener("click", () => wipeDialog.close());
+if (ME.auth) { document.getElementById("account-wipe").addEventListener("click", () => { acct.close(); openWipe(); }); }
+else { document.getElementById("account-wipe").hidden = true; }
+document.getElementById("wipe-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const opts = {
+    app: document.getElementById("wipe-app").checked, local: document.getElementById("wipe-local").checked,
+    folder: document.getElementById("wipe-folder").checked, cache: document.getElementById("wipe-cache").checked,
+    server: ME.auth && document.getElementById("wipe-server").checked,
+  };
+  const msg = document.getElementById("wipe-msg");
+  if (!Object.values(opts).some(Boolean)) { msg.textContent = "Marca al menos una opción."; msg.className = "err"; return; }
+  if (opts.server && !window.confirm("¿Borrar para siempre todas tus listas de la cuenta? Se dejarán de compartir y no hay copia.")) { return; }
+  document.getElementById("wipe-go").disabled = true;
+  const failed = await wipeData(opts);
+  if (failed.length) {
+    msg.textContent = "No se pudo borrar: " + failed.join(", ") + ". Lo demás sí se borró.";
+    msg.className = "err";
+    document.getElementById("wipe-go").disabled = false;
+    return;
+  }
+  msg.textContent = "Listo: datos borrados. Recargando…";
+  setTimeout(() => location.reload(), 900);  // la página vuelve a arrancar limpia (y, si quedan listas en la cuenta, las vuelve a bajar)
+});
 
 // la carpeta se restaura antes del primer sondeo: si hay algo por guardar, ya se sabe dónde
 initFolder().then(poll).then(() => { if (submit.disabled) start(); });
