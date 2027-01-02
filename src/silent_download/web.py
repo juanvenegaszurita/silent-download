@@ -29,6 +29,7 @@ from starlette.background import BackgroundTask
 
 from silent_download import downloader
 from silent_download.errors import InvalidURLError, SilentDownloadError
+from silent_download import pwa
 from silent_download.limits import Scheduler, SlidingWindowLimiter, Ticket
 from silent_download.theme import THEME_CSS
 from silent_download.validators import validate_playlist_url, validate_url
@@ -51,7 +52,9 @@ SEARCH_RATE_MAX = 10  # búsquedas / lecturas de lista por IP y ventana (consult
 MAX_SEARCHES = 2  # consultas a YouTube simultáneas en todo el servidor
 
 SESSION_COOKIE = "sd_session"
-NO_SESSION_PATHS = {"/health", "/theme.css"}
+# Recursos estáticos y de la PWA: no crean sesión ni cookie (el service worker y los iconos se piden sin ella)
+NO_SESSION_PATHS = {"/health", "/theme.css", "/manifest.webmanifest", "/sw.js", "/favicon.ico", "/api/version"}
+NO_SESSION_PREFIXES = ("/icons/",)
 
 GENERIC_ERROR = "Error inesperado durante la descarga. Revisa los registros del servidor."
 
@@ -59,8 +62,18 @@ PAGE = """<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Silent Download</title>
+<meta name="description" content="Reproductor de música y descargas de YouTube, con biblioteca y reproducción sin conexión.">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" id="theme-color" content="#f7fafa">
+<link rel="icon" type="image/png" sizes="64x64" href="/icons/favicon-64.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Silent Download">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="/theme.css">
 <script>
 function themeMode() {
@@ -70,6 +83,8 @@ function applyTheme() {
   const m = themeMode();
   const dark = m === "dark" || (m === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.classList.toggle("dark", dark);
+  const meta = document.getElementById("theme-color");  // color de la barra del sistema (móvil / app instalada)
+  if (meta) { meta.content = dark ? "#0f1415" : "#f7fafa"; }
 }
 applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
@@ -78,6 +93,15 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   body { font-family: system-ui, sans-serif; max-width: 46rem; margin: 1rem auto 2rem; padding: 0 1rem;
          background: var(--color-bg); color: var(--color-text); }
   [hidden] { display: none !important; }
+  .hdr-actions { display: flex; gap: .5rem; align-items: center; } #install-btn { margin: 0; padding: .35rem .8rem; }
+  #offline-banner { margin: 0 0 .6rem; padding: .5rem .8rem; border-radius: .4rem; font-size: .9rem;
+                    background: rgb(var(--c-tertiary-fixed) / 35%); border: 1px solid rgb(var(--c-tertiary)); }
+  #update-banner { margin: 0 0 .6rem; padding: .5rem .8rem; border-radius: .4rem; font-size: .9rem; display: flex; gap: .6rem;
+                   align-items: center; justify-content: space-between; flex-wrap: wrap;
+                   background: rgb(var(--c-primary-fixed, var(--c-tertiary-fixed)) / 35%); border: 1px solid rgb(var(--c-primary, var(--c-tertiary))); }
+  #update-banner button { margin: 0; padding: .3rem .8rem; }
+  @media (display-mode: standalone) { body { padding-top: max(1rem, env(safe-area-inset-top)); } }
+  #pbar { padding-bottom: env(safe-area-inset-bottom); }
   header.top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .25rem 0 .75rem; }
   h1 { margin: 0; color: var(--color-primary); font-size: 1.6rem; }
   .card > h2:first-child { font-size: 1.05rem; margin: 1rem 0 .2rem; }
@@ -225,8 +249,13 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 <body>
 <header class="top">
   <h1>Silent Download</h1>
-  <button type="button" id="theme-toggle" aria-label="Cambiar tema"></button>
+  <span class="hdr-actions">
+    <button type="button" id="install-btn" hidden title="Instalar la aplicación">📲 Instalar</button>
+    <button type="button" id="theme-toggle" aria-label="Cambiar tema"></button>
+  </span>
 </header>
+<div id="offline-banner" role="status" aria-live="polite" hidden></div>
+<div id="update-banner" role="status" aria-live="polite" hidden><span id="update-text"></span><button type="button" id="update-now">Actualizar ahora</button></div>
 <div class="tabbar">
   <div class="tabs" role="tablist" aria-label="Secciones">
     <button type="button" role="tab" id="tab-btn-buscar" aria-controls="tab-buscar" aria-selected="true" data-tab="buscar">
@@ -443,7 +472,9 @@ const LABELS = { pending: "En espera", running: "Descargando…", done: "Listo",
 // (sessionStorage) para no volver a disparar descargas automáticas.
 let savedState = { job: 0, keys: [] };
 try { savedState = JSON.parse(sessionStorage.getItem("saved")) || savedState; } catch (e) { /* vacío */ }
-let currentJob = 0;
+let currentJob = "";
+// Identificador de la descarga actual: arranque del servidor + número (el número solo se repite tras reiniciar)
+function jobKey(s) { return (s.epoch || "") + "-" + (s.job || 0); }
 function wasSaved(key) { return savedState.job === currentJob && savedState.keys.includes(key); }
 function markSaved(key) {
   if (savedState.job !== currentJob) { savedState = { job: currentJob, keys: [] }; }
@@ -498,11 +529,10 @@ let folder = null;  // FileSystemDirectoryHandle elegido (se recuerda en Indexed
 // Biblioteca de la app: almacenamiento privado del navegador (OPFS). Funciona en cualquier navegador moderno con HTTPS,
 // sin elegir carpetas ni dar permisos, y la página siempre puede leer lo que guardó ahí.
 const appSupported = window.isSecureContext && !!(navigator.storage && navigator.storage.getDirectory);
-let appDir = null;
-
+// No se guarda el puntero a la carpeta: si desaparece (p. ej. se limpian los datos del sitio con la página abierta),
+// un puntero viejo seguiría escribiendo en una carpeta muerta. Pedirla cada vez es barato y se repara sola.
 async function getAppDir() {
-  if (!appDir) { appDir = await (await navigator.storage.getDirectory()).getDirectoryHandle("biblioteca", { create: true }); }
-  return appDir;
+  return (await navigator.storage.getDirectory()).getDirectoryHandle("biblioteca", { create: true });
 }
 
 function appMode() { return appSupported && document.getElementById("dest-app").checked; }
@@ -698,7 +728,13 @@ async function saveToApp(href, fileName) {
   }
 }
 
+let activeSaves = 0;  // guardados en curso: no se recarga la página a mitad de uno
 async function save(href, fileName) {
+  activeSaves++;
+  try { await saveNow(href, fileName); } finally { activeSaves--; applyUpdateIfIdle(); }
+}
+
+async function saveNow(href, fileName) {
   if (appMode()) { await saveToApp(href, fileName); return; }
   if (!folderMode()) { browserSave(href); if (fileName) { recordDownload(fileName); } return; }
   if (!(await folderReady())) {
@@ -777,7 +813,7 @@ let currentTab = "buscar";
 let lastSnap = null;
 let badgeSeen = "";
 
-function snapKey(s) { return s.job + ":" + s.state; }
+function snapKey(s) { return jobKey(s) + ":" + s.state; }
 
 function updateDownloadsBadge(s) {
   lastSnap = s;
@@ -807,8 +843,8 @@ function render(s) {
   updateDownloadsBadge(s);
   document.getElementById("current-empty").hidden = s.state !== "idle";
   // al ver por primera vez una descarga terminada se refresca el historial (puede acabar entre dos sondeos)
-  if ((s.state === "done" || s.state === "error") && s.job !== historyJob) { historyJob = s.job; loadHistory(); }
-  currentJob = s.job || 0;
+  if ((s.state === "done" || s.state === "error") && jobKey(s) !== historyJob) { historyJob = jobKey(s); loadHistory(); }
+  currentJob = jobKey(s);
   setCancel(false);
   const doneCount = items.filter((i) => i.state === "done").length;
   const zipReady = s.state === "done" && s.playlist && doneCount > 0;
@@ -877,8 +913,28 @@ async function poll() {
     const resp = await fetch("/api/status");
     if (resp.status === 429) { show("running", (await resp.json()).detail); return; }
     render(await resp.json());
-  } catch (e) { show("error", "No se pudo consultar el estado del servidor."); stop(); }
+    setConnection(true);
+  } catch (e) {
+    setConnection(false);
+    // sin conexión solo se avisa con el banner; si había una descarga en curso se le dice a quien la esperaba
+    if (timer || submit.disabled) { show("error", "Se perdió la conexión con el servidor. Se reanudará al volver."); }
+    stop();
+  }
 }
+
+// Estado de la conexión: sin ella se puede seguir escuchando lo descargado (archivos locales); buscar y descargar no.
+function setConnection(ok) {
+  const banner = document.getElementById("offline-banner");
+  const offline = !ok || navigator.onLine === false;
+  banner.hidden = !offline;
+  if (offline) {
+    banner.textContent = (navigator.onLine === false ? "Sin conexión a internet. " : "Sin conexión con el servidor. ")
+      + "Puedes seguir escuchando tus canciones descargadas; buscar y descargar necesitan conexión.";
+  }
+}
+
+window.addEventListener("offline", () => setConnection(false));
+window.addEventListener("online", () => { poll().then(() => { if (submit.disabled) { start(); } }); loadHistory(); });
 
 function start() { if (!timer) { timer = setInterval(poll, 2000); } }
 
@@ -936,7 +992,9 @@ function setSearchMsg(text, isError) {
 }
 
 async function lookup(url) {
-  const resp = await fetch(url);
+  let resp;
+  try { resp = await fetch(url); }
+  catch (e) { throw new Error("Sin conexión con el servidor: ahora no se puede buscar ni consultar YouTube."); }
   let data = null;
   try { data = await resp.json(); } catch (e) { /* respuesta sin JSON */ }
   if (!resp.ok) {
@@ -1446,6 +1504,7 @@ function syncBarHeight() {
 
 function setPlaying(on) {
   P.playing = on;
+  if (!on) { applyUpdateIfIdle(); }
   const b = document.getElementById("pb-play");
   b.textContent = on ? "⏸" : "▶";
   b.title = on ? "Pausar" : "Reproducir";
@@ -1779,6 +1838,7 @@ function closePlayer() {
   P.q = null;
   setPlayerVisible(false);
   document.title = "Silent Download";
+  applyUpdateIfIdle();
 }
 
 function renderQueue() {
@@ -2390,7 +2450,7 @@ async function loadHistory() {
   });
 }
 
-let historyJob = 0;  // última descarga terminada cuyo historial ya se cargó
+let historyJob = "";  // última descarga terminada cuyo historial ya se cargó
 loadHistory();
 // ---- Pestañas ----
 const TABS = ["buscar", "listas", "descargas"];
@@ -2453,6 +2513,106 @@ document.getElementById("folder-pick").addEventListener("click", pickFolder);
 document.getElementById("folder-grant").addEventListener("click", grantFolder);
 document.getElementById("folder-forget").addEventListener("click", forgetFolder);
 
+// ---- PWA: service worker (abrir sin conexión) y botón de instalar ----
+const APP_VERSION = "@@APP_VERSION@@";  // la versión con la que se sirvió esta página
+let swReg = null;
+
+// <update-logic>
+// Qué hacer al conocer la última versión del servidor: running = la de esta página, latest = la del servidor,
+// busy = suena música o hay un guardado en curso, reloadedFor = la versión por la que ya se recargó una vez.
+function updateDecision(running, latest, busy, reloadedFor) {
+  if (!latest || latest === running) { return "none"; }
+  if (reloadedFor === latest) { return "stuck"; }  // ya se recargó por esta versión y la página sigue vieja: no hacer bucle
+  return busy ? "wait" : "reload";
+}
+// </update-logic>
+
+function updateBusy() { return !!(P.playing || activeSaves > 0); }
+
+function reloadedFor() { try { return sessionStorage.getItem("updatedTo") || ""; } catch (e) { return ""; } }
+
+function showUpdateBanner(text, withButton) {
+  document.getElementById("update-text").textContent = text;
+  document.getElementById("update-now").hidden = !withButton;
+  document.getElementById("update-banner").hidden = false;
+}
+
+let latestSeen = "";
+function applyUpdateIfIdle() {
+  if (!latestSeen) { return; }
+  const what = updateDecision(APP_VERSION, latestSeen, updateBusy(), reloadedFor());
+  if (what === "reload") { reloadForUpdate(); }
+}
+
+function reloadForUpdate() {
+  try { sessionStorage.setItem("updatedTo", latestSeen); } catch (e) { /* sin almacenamiento */ }
+  location.reload();
+}
+
+async function checkForUpdate() {
+  let latest = "";  // (navigator.onLine no es fiable: se intenta y, si falla, se reintenta luego)
+  try {
+    const resp = await fetch("/api/version", { cache: "no-store" });
+    if (!resp.ok) { return; }
+    latest = (await resp.json()).version || "";
+  } catch (e) { return; }  // sin conexión: se reintenta luego
+  if (swReg) { try { await swReg.update(); } catch (e) { /* el servidor no respondió */ } }  // baja el service worker y lo nuevo, saltando cachés
+  latestSeen = latest;
+  const what = updateDecision(APP_VERSION, latest, updateBusy(), reloadedFor());
+  if (what === "stuck") {
+    showUpdateBanner("Hay una versión nueva pero el navegador sigue mostrando la anterior. Pulsa Ctrl+F5 (o cierra y abre la app).", false);
+  } else if (what === "wait") {
+    showUpdateBanner("Hay una versión nueva. Se aplicará al pausar o terminar lo que está en curso.", true);
+  } else if (what === "reload") {
+    reloadForUpdate();
+  }
+}
+
+document.getElementById("update-now").addEventListener("click", reloadForUpdate);
+
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (hadController) { checkForUpdate(); }  // un service worker nuevo tomó el control: hay versión nueva
+  });
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).then((reg) => { swReg = reg; }).catch(() => { /* sin PWA */ });
+  });
+}
+if (reloadedFor() && reloadedFor() === APP_VERSION) {
+  try { sessionStorage.removeItem("updatedTo"); } catch (e) { /* sin almacenamiento */ }
+  toast("Aplicación actualizada a la última versión.");
+}
+// se busca al abrir, cada 5 minutos, al volver a la pestaña y al recuperar la conexión
+setTimeout(checkForUpdate, 3000);
+setInterval(checkForUpdate, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { checkForUpdate(); } });
+window.addEventListener("online", checkForUpdate);
+window.addEventListener("focus", checkForUpdate);
+
+let installEvent = null;
+const installBtn = document.getElementById("install-btn");
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
+
+function updateInstallButton() { installBtn.hidden = isStandalone() || !(installEvent || isIos()); }
+
+window.addEventListener("beforeinstallprompt", (ev) => {
+  ev.preventDefault();  // se ofrece con nuestro botón, no con la mini barra del navegador
+  installEvent = ev;
+  updateInstallButton();
+});
+window.addEventListener("appinstalled", () => { installEvent = null; updateInstallButton(); toast("Aplicación instalada."); });
+matchMedia("(display-mode: standalone)").addEventListener("change", updateInstallButton);
+installBtn.addEventListener("click", async () => {
+  if (!installEvent) { toast("En iPhone y iPad: pulsa «Compartir» y luego «Añadir a pantalla de inicio»."); return; }
+  installEvent.prompt();
+  await installEvent.userChoice;
+  installEvent = null;  // el navegador solo permite usarlo una vez
+  updateInstallButton();
+});
+updateInstallButton();
+
 // la carpeta se restaura antes del primer sondeo: si hay algo por guardar, ya se sabe dónde
 initFolder().then(poll).then(() => { if (submit.disabled) start(); });
 </script>
@@ -2498,6 +2658,9 @@ class DownloadState:
         self.root: Path | None = None
         self.url = ""
         self.job = 0  # número de descarga dentro de la sesión (sube en cada una nueva)
+        # Identifica esta sesión en este arranque del servidor: el contador `job` vuelve a 1 al reiniciarlo, y sin esto
+        # la página creería que la descarga nueva es una que ya guardó antes.
+        self.epoch = secrets.token_hex(4)
         self.history: list[dict] = []
 
     def snapshot(self) -> dict:
@@ -2510,6 +2673,7 @@ class DownloadState:
                 "playlist": self.playlist,
                 "bundle": self.bundle,
                 "job": self.job,
+                "epoch": self.epoch,
                 "items": [dict(it) for it in self.items],
             }
 
@@ -2874,20 +3038,54 @@ def create_app() -> FastAPI:
             wait = limiter.hit("post:" + ip, POST_RATE_MAX, RATE_WINDOW)
         if wait:
             return _too_many("Demasiadas peticiones.", wait)
-        if path in NO_SESSION_PATHS:
+        if path in NO_SESSION_PATHS or path.startswith(NO_SESSION_PREFIXES):
             return await call_next(request)
         sid, request.state.dl = sessions.get(request.cookies.get(SESSION_COOKIE))
         response = await call_next(request)
         response.set_cookie(SESSION_COOKIE, sid, httponly=True, samesite="lax")
         return response
 
+    page_version = pwa.version(PAGE, THEME_CSS)  # cambia cuando cambia la app: renueva la caché del service worker
+    page_html = PAGE.replace("@@APP_VERSION@@", page_version)
+
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return PAGE
+    def index() -> HTMLResponse:
+        return HTMLResponse(page_html, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/version")
+    def app_version() -> JSONResponse:
+        return JSONResponse({"version": page_version}, headers={"Cache-Control": "no-store"})
 
     @app.get("/theme.css")
     def theme_css() -> Response:
         return Response(THEME_CSS, media_type="text/css")
+
+    @app.get("/manifest.webmanifest")
+    def web_manifest() -> Response:
+        return Response(pwa.manifest_json(), media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/sw.js")
+    def service_worker() -> Response:
+        # no-cache: el navegador debe comprobar siempre si hay una versión nueva del service worker
+        return Response(
+            pwa.sw_source(page_version),
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
+
+    def icon_response(name: str) -> Response:
+        data = pwa.icon_png(name)
+        if data is None:
+            return JSONResponse({"detail": "Icono no encontrado."}, status_code=404)
+        return Response(data, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/icons/{name}")
+    def icon(name: str) -> Response:
+        return icon_response(name)
+
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return icon_response("favicon-64.png")
 
     @app.get("/health")
     def health() -> dict:

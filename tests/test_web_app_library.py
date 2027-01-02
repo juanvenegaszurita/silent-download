@@ -38,6 +38,14 @@ def test_files_saved_in_the_app_library_are_read_without_permissions():
     assert "window.isSecureContext" in html  # OPFS exige HTTPS o localhost
 
 
+def test_app_library_folder_handle_is_never_cached():
+    # un puntero guardado a una carpeta que luego desaparece seguiría escribiendo en el vacío
+    html = page()
+    start = html.index("async function getAppDir")
+    assert "appDir" not in html[start:start + 400] and "appDir =" not in html
+    assert 'getDirectoryHandle("biblioteca", { create: true })' in html[start:start + 400]
+
+
 def test_downloads_in_app_mode_are_saved_in_the_browser_not_sent_elsewhere():
     html = page()
     start = html.index("async function saveToApp")
