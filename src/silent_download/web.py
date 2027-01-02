@@ -131,6 +131,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   dialog::backdrop { background: rgb(0 0 0 / 45%); }
   dialog h3 { margin: 0 0 .3rem; } dialog form { display: grid; gap: .5rem; margin: .8rem 0; }
   dialog input { padding: .5rem .6rem; }
+  dialog label.force { border: 1px solid #b3261e; border-radius: .4rem; padding: .4rem .5rem; }
   dialog ul { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .3rem; }
   dialog li { display: flex; gap: .4rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
   dialog .muted { color: var(--color-text-muted); font-size: .9rem; margin: .2rem 0; }
@@ -517,7 +518,9 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <label class="check"><input type="checkbox" id="wipe-local" checked> <span><strong>Datos guardados aquí</strong>: copia local de listas, biblioteca de descargas, posiciones para retomar, volumen, velocidad y preferencias</span></label>
     <label class="check"><input type="checkbox" id="wipe-folder" checked> <span><strong>Carpeta elegida</strong>: la app la olvida (sus archivos se quedan donde están)</span></label>
     <label class="check"><input type="checkbox" id="wipe-cache" checked> <span><strong>Copia de la aplicación</strong> para abrirla sin conexión (se vuelve a guardar al abrirla con internet)</span></label>
+    <label class="check"><input type="checkbox" id="wipe-session" checked> <span><strong>Historial de descargas y archivos pendientes</strong> que el servidor guarda de ti (evita que las descargas anteriores se vuelvan a guardar al recargar)</span></label>
     <label class="check" id="wipe-server-row" hidden><input type="checkbox" id="wipe-server"> <span><strong>Mis listas en la cuenta</strong> (en el servidor): se borran para siempre en todos tus dispositivos y se dejan de compartir. Si no la marcas, tus listas vuelven a bajarse de la cuenta.</span></label>
+    <label class="check force"><input type="checkbox" id="wipe-force"> <span><strong>Borrado total forzado</strong>: además, vacía <em>todo</em> lo que este sitio guarda en este navegador (de todos los usuarios que lo usen, el tema incluido), todas sus bases de datos y cachés, y desinstala su service worker. Tu sesión sigue abierta.</span></label>
     <small id="wipe-usage"></small>
     <div id="wipe-msg" role="status"></div>
     <div class="row"><button type="submit" id="wipe-go" class="primary">Borrar lo marcado</button> <button type="button" id="wipe-cancel">Cancelar</button></div>
@@ -668,19 +671,22 @@ function openDb() {
 }
 
 async function dbGet(key) {
+  let db = null;
   try {
-    const db = await openDb();
+    db = await openDb();
     return await new Promise((resolve, reject) => {
       const r = db.transaction("kv").objectStore("kv").get(key);
       r.onsuccess = () => resolve(r.result);
       r.onerror = () => reject(r.error);
     });
   } catch (e) { return undefined; }
+  finally { if (db) { db.close(); } }  // una conexión abierta impediría borrar la base al limpiar
 }
 
 async function dbSet(key, value) {
+  let db = null;
   try {
-    const db = await openDb();
+    db = await openDb();
     await new Promise((resolve, reject) => {
       const store = db.transaction("kv", "readwrite").objectStore("kv");
       const r = value === undefined ? store.delete(key) : store.put(value, key);
@@ -688,6 +694,7 @@ async function dbSet(key, value) {
       r.onerror = () => reject(r.error);
     });
   } catch (e) { /* sin almacenamiento: la carpeta solo vale en esta visita */ }
+  finally { if (db) { db.close(); } }
 }
 
 function folderMode() { return folderSupported && document.getElementById("dest-folder").checked; }
@@ -3333,6 +3340,7 @@ async function openWipe() {
   document.getElementById("wipe-msg").className = "";
   document.getElementById("wipe-server-row").hidden = !ME.auth;
   document.getElementById("wipe-server").checked = false;
+  document.getElementById("wipe-force").checked = false;
   document.getElementById("wipe-app").parentElement.hidden = !appSupported;
   document.getElementById("wipe-folder").parentElement.hidden = !folderSupported;
   try {
@@ -3342,14 +3350,54 @@ async function openWipe() {
   wipeDialog.showModal();
 }
 
+async function deleteIndexedDb(name) {
+  await new Promise((resolve) => {
+    let req;
+    try { req = indexedDB.deleteDatabase(name); } catch (e) { resolve(); return; }
+    req.onsuccess = req.onerror = req.onblocked = () => resolve();  // si algo la mantiene abierta, se borra al recargar
+  });
+}
+
+async function wipeEverythingHere() {  // todo lo que el sitio guarda en este navegador
+  const failed = [];
+  try { localStorage.clear(); sessionStorage.clear(); } catch (e) { failed.push("el almacenamiento local"); }
+  try {
+    if (navigator.storage && navigator.storage.getDirectory) {
+      const root = await navigator.storage.getDirectory();
+      const names = [];
+      for await (const [name] of root.entries()) { names.push(name); }
+      for (const name of names) { await root.removeEntry(name, { recursive: true }); }
+    }
+  } catch (e) { failed.push("los archivos guardados en el navegador"); }
+  try {
+    const dbs = indexedDB.databases ? await indexedDB.databases() : [];
+    const names = new Set(dbs.map((d) => d.name).filter(Boolean));
+    names.add("silent-download");
+    for (const name of names) { await deleteIndexedDb(name); }
+  } catch (e) { failed.push("las bases de datos"); }
+  try { for (const k of await caches.keys()) { await caches.delete(k); } } catch (e) { failed.push("las cachés"); }
+  try { for (const reg of await navigator.serviceWorker.getRegistrations()) { await reg.unregister(); } } catch (e) { /* sin service worker */ }
+  folder = null;
+  return failed;
+}
+
 async function wipeData(opts) {
   const failed = [];
   closePlayer();  // suelta los archivos que estén sonando
+  // Primero el servidor: si conservara la última descarga terminada, al recargar la página la volvería a guardar.
+  if (opts.session || opts.force) {
+    try { await apiJson("DELETE", "/api/session-data"); }
+    catch (e) {
+      if (e.status === 409) { return [e.message]; }  // hay una descarga en curso: no se borra nada a medias
+      failed.push("el historial del servidor (" + e.message + ")");
+    }
+  }
   if (opts.server && ME.auth) {
     try {
       for (const l of lists.slice()) { await apiJson("DELETE", "/api/lists/" + encodeURIComponent(l.id)); }
     } catch (e) { failed.push("las listas de la cuenta (" + e.message + ")"); }
   }
+  if (opts.force) { return failed.concat(await wipeEverythingHere()); }
   if (opts.app && appSupported) {
     try { await (await navigator.storage.getDirectory()).removeEntry(APP_DIR, { recursive: true }); }
     catch (e) { if (!e || e.name !== "NotFoundError") { failed.push("la biblioteca de la app"); } }
@@ -3358,7 +3406,7 @@ async function wipeData(opts) {
     const removeKeys = new Set(opts.local ? wipeKeys(Object.keys(localStorage), UP, ME.auth) : []);
     if (opts.server && ME.auth) { removeKeys.add(UP + LISTS_KEY); removeKeys.add(UP + "lists.synced"); }  // que no se vuelvan a subir
     for (const k of removeKeys) { localStorage.removeItem(k); }
-    sessionStorage.clear();
+    if (opts.session) { sessionStorage.clear(); }  // solo con el servidor ya vacío: estos marcadores evitan re-guardar descargas
   } catch (e) { failed.push("los datos guardados en el navegador"); }
   if (opts.folder && folderSupported) { try { await dbSet(FOLDER_KEY, undefined); folder = null; } catch (e) { failed.push("la carpeta elegida"); } }
   if (opts.cache) {
@@ -3376,15 +3424,20 @@ document.getElementById("wipe-form").addEventListener("submit", async (ev) => {
   const opts = {
     app: document.getElementById("wipe-app").checked, local: document.getElementById("wipe-local").checked,
     folder: document.getElementById("wipe-folder").checked, cache: document.getElementById("wipe-cache").checked,
+    session: document.getElementById("wipe-session").checked, force: document.getElementById("wipe-force").checked,
     server: ME.auth && document.getElementById("wipe-server").checked,
   };
   const msg = document.getElementById("wipe-msg");
   if (!Object.values(opts).some(Boolean)) { msg.textContent = "Marca al menos una opción."; msg.className = "err"; return; }
+  if (opts.force && !window.confirm("Borrado total: se vaciará TODO lo que este sitio guarda en este navegador, de todos los usuarios que lo usen "
+    + "(archivos, listas locales, preferencias, tema y cachés). ¿Continuar?")) { return; }
   if (opts.server && !window.confirm("¿Borrar para siempre todas tus listas de la cuenta? Se dejarán de compartir y no hay copia.")) { return; }
   document.getElementById("wipe-go").disabled = true;
   const failed = await wipeData(opts);
   if (failed.length) {
-    msg.textContent = "No se pudo borrar: " + failed.join(", ") + ". Lo demás sí se borró.";
+    msg.textContent = failed[0].startsWith("Hay una descarga")
+      ? failed[0] + " No se borró nada."
+      : "No se pudo borrar: " + failed.join(", ") + ". Lo demás sí se borró.";
     msg.className = "err";
     document.getElementById("wipe-go").disabled = false;
     return;
@@ -3565,6 +3618,23 @@ class DownloadState:
             self.state, self.message, self.progress = "idle", None, None
             self.items, self.ticket, self.root, self.path = [], None, None, None
             return root
+
+    def clear_all(self) -> tuple[bool, Path | None]:
+        """Olvida el historial y la descarga terminada (y sus archivos sin recoger). Devuelve (había_algo_en_curso, carpeta a borrar).
+
+        Con una descarga en cola o en curso no se toca nada. El contador `job` y el `epoch` se conservan: así la página
+        no confunde la próxima descarga con una ya guardada.
+        """
+        with self.lock:
+            if self.state in ("queued", "running"):
+                return True, None
+            root = self.root
+            self.state, self.message, self.file, self.progress = "idle", None, None, None
+            self.playlist = self.bundle = False
+            self.items, self.ticket, self.root, self.path = [], None, None, None
+            self.item_paths, self.item_urls, self.history = {}, [], []
+            self.new_job = False
+            return False, root
 
     def _record(self) -> None:
         """Anota (o actualiza) la descarga actual en el historial. Requiere el lock."""
@@ -4171,6 +4241,19 @@ def create_app() -> FastAPI:
     @app.get("/api/history")
     def history(request: Request) -> list[dict]:
         return request.state.dl.history_snapshot()
+
+    @app.delete("/api/session-data")
+    def clear_session_data(request: Request) -> JSONResponse:
+        """Vacía el historial y los archivos pendientes de recoger del usuario actual (para limpiar el dispositivo)."""
+        busy, root = request.state.dl.clear_all()
+        if busy:
+            return JSONResponse(
+                {"detail": "Hay una descarga en cola o en curso: espera a que termine (o sal de la cola) y vuelve a intentarlo."},
+                status_code=409,
+            )
+        if root is not None:
+            shutil.rmtree(root, ignore_errors=True)
+        return JSONResponse({"ok": True})
 
     @app.post("/api/downloads", status_code=202)
     def create_download(req: DownloadRequest, request: Request) -> JSONResponse:

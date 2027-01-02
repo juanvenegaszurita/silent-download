@@ -163,7 +163,11 @@ def test_wipe_dialog_is_wired_and_explains_what_it_keeps():
                    "wipeKeys(Object.keys(localStorage), UP, ME.auth)", "sessionStorage.clear()", "dbSet(FOLDER_KEY, undefined)",
                    "No se puede deshacer", "no se tocan", "closePlayer();  // suelta"):
         assert marker in page, marker
-    assert 'localStorage.clear()' not in page  # nunca se borra todo el almacenamiento (es de todos los usuarios del navegador)
+    # borrar TODO el almacenamiento (es de todos los usuarios del navegador) solo existe en el modo forzado, con confirmación
+    assert page.count("localStorage.clear()") == 1
+    assert page.index("localStorage.clear()") > page.index("async function wipeEverythingHere()")
+    assert "if (opts.force) { return failed.concat(await wipeEverythingHere()); }" in page
+    assert "Borrado total: se vaciará TODO lo que este sitio guarda" in page
     # lo irreversible del servidor exige marcarlo a propósito y confirmar
     assert 'id="wipe-server"' in page and '<input type="checkbox" id="wipe-server">' in page and "Borrar para siempre" not in page.split("wipe-server")[0]
     assert "window.confirm(\"¿Borrar para siempre todas tus listas de la cuenta?" in page
