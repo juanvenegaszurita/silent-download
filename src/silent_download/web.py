@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from silent_download import downloader
-from silent_download.errors import InvalidURLError, SilentDownloadError
+from silent_download.errors import DownloadCancelledError, InvalidURLError, SilentDownloadError
 from silent_download import accounts, pwa
 from silent_download.accounts import AccountError, User
 from silent_download.limits import Scheduler, SlidingWindowLimiter, Ticket
@@ -81,6 +81,7 @@ def auth_enabled() -> bool:
 def default_db_path() -> Path:
     return Path(os.environ.get(ENV_DB) or Path.home() / ".silent-download" / "silent-download.db")
 
+CANCELLED_MESSAGE = "Descarga cancelada."
 GENERIC_ERROR = "Error inesperado durante la descarga. Revisa los registros del servidor."
 
 PAGE = """<!doctype html>
@@ -125,6 +126,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
                    align-items: center; justify-content: space-between; flex-wrap: wrap;
                    background: rgb(var(--c-primary-fixed, var(--c-tertiary-fixed)) / 35%); border: 1px solid rgb(var(--c-primary, var(--c-tertiary))); }
   #update-banner button { margin: 0; padding: .3rem .8rem; }
+  .where-now { margin: .2rem 0 .6rem; padding: .45rem .7rem; border-radius: .4rem; border: 1px solid var(--color-border); font-size: .92rem; }
+  .saved-where { margin: .5rem 0 0; font-size: .92rem; }
   #account-btn { margin: 0; padding: .35rem .8rem; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   dialog { border: 1px solid var(--color-border); border-radius: .8rem; background: var(--color-bg); color: var(--color-text);
            width: min(30rem, calc(100vw - 2rem)); padding: 1rem 1.2rem; }
@@ -191,9 +194,12 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   #lists-section button { padding: .3rem .7rem; } #lists-section input[type=text] { flex: 1; min-width: 10rem; }
   #lists-msg { margin-top: .5rem; color: var(--color-text-muted); } #lists-msg.err { color: rgb(var(--c-error)); }
   #lists-index, #list-tracks { list-style: none; padding: 0; margin: .6rem 0 0; }
-  #lists-index li, #list-tracks li { display: flex; gap: .5rem; align-items: center; padding: .45rem 0;
-                                     border-bottom: 1px solid var(--color-border); }
-  #lists-index .t, #list-tracks .t { flex: 1; overflow-wrap: anywhere; }
+  #lists-index li, #list-tracks li { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem .5rem; align-items: center;
+                                     padding: .45rem 0; border-bottom: 1px solid var(--color-border); }
+  /* El título ocupa el ancho que haga falta (mínimo 12rem): si no caben los botones a su lado, pasan a la línea de abajo.
+     Con «overflow-wrap: anywhere» el título se estrechaba hasta partirse letra a letra en pantallas pequeñas. */
+  #lists-index .t, #list-tracks .t { flex: 1 1 12rem; min-width: 0; overflow-wrap: break-word; }
+  .acts { display: flex; gap: .4rem; align-items: center; flex: 0 0 auto; }
   #list-tracks .n { color: var(--color-text-muted); min-width: 1.6rem; text-align: right; }
   #list-tracks .meta, #lists-index .meta { color: var(--color-text-muted); font-size: .85rem; }
   #list-detail > .row { margin-top: .6rem; } #list-title { margin: 0 .4rem; }
@@ -258,8 +264,9 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   #search-msg { margin-top: .6rem; color: var(--color-text-muted); }
   #search-msg.err { color: rgb(var(--c-error)); }
   #result-list { list-style: none; padding: 0; margin: .5rem 0 0; max-height: 55vh; overflow-y: auto; }
-  #result-list li { display: flex; gap: .6rem; align-items: center; padding: .45rem 0; border-bottom: 1px solid var(--color-border); }
-  #result-list .t { flex: 1; overflow-wrap: anywhere; }
+  #result-list li { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem .6rem; align-items: center; padding: .45rem 0;
+                    border-bottom: 1px solid var(--color-border); }
+  #result-list .t { flex: 1 1 12rem; min-width: 0; overflow-wrap: break-word; }
   #result-list .meta { color: var(--color-text-muted); font-size: .85rem; }
   #result-list button { margin: 0; padding: .2rem .6rem; }
   #selection-bar button { margin: 0; padding: .4rem .8rem; }
@@ -271,12 +278,14 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   progress { accent-color: var(--color-primary); }
   a { color: var(--color-primary); }
   #history-list { list-style: none; padding: 0; margin: .5rem 0 0; }
-  #history-list li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid var(--color-border); }
-  #history-list .t { flex: 1; overflow-wrap: anywhere; }
+  #history-list li { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .2rem .6rem; align-items: baseline; padding: .4rem 0;
+                     border-bottom: 1px solid var(--color-border); }
+  #history-list .t { flex: 1 1 12rem; min-width: 0; overflow-wrap: break-word; }
   #items, #history-list { list-style: none; }
   #items { list-style: none; padding: 0; margin: 1rem 0 0; }
-  #items li { display: flex; gap: .6rem; align-items: baseline; padding: .4rem 0; border-bottom: 1px solid var(--color-border); }
-  #items .t { flex: 1; overflow-wrap: anywhere; }
+  #items li { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .2rem .6rem; align-items: baseline; padding: .4rem 0;
+              border-bottom: 1px solid var(--color-border); }
+  #items .t { flex: 1 1 12rem; min-width: 0; overflow-wrap: break-word; }
   #items progress { width: 6rem; } #items .retry { margin: 0; padding: .15rem .6rem; }
   .st-pending { color: var(--color-text-muted); } .st-running { color: rgb(var(--c-tertiary)); }
   .st-done { color: var(--color-primary); } .st-error { color: rgb(var(--c-error)); }
@@ -434,6 +443,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <h2>Descarga actual</h2>
   <p class="empty" id="current-empty">No hay ninguna descarga en curso. Pega un enlace arriba o usa «Descargar» en el buscador o en tus listas.</p>
   <div id="status" role="status" aria-live="polite"></div>
+  <p id="saved-where" class="saved-where" role="status" aria-live="polite" hidden></p>
   <progress id="bar" max="100" value="0" style="display:none;width:100%;margin-top:.5rem"></progress>
   <div class="row actions">
     <button type="button" id="zip-btn" style="display:none">Descargar todo en un ZIP</button>
@@ -448,6 +458,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 </section>
 <div class="card" id="save-options">
   <h2>Dónde se guardan los archivos</h2>
+  <p id="save-where" class="where-now" aria-live="polite"></p>
   <div id="folder-box">
     <label class="check" id="opt-app"><input type="radio" name="dest" value="app" id="dest-app">
       <strong>Biblioteca de la app</strong> (en este navegador): las canciones se reproducen desde su archivo, sin internet</label>
@@ -752,6 +763,7 @@ async function updateFolderUi() {
   document.getElementById("app-options").style.display = appMode() ? "block" : "none";
   document.getElementById("folder-options").style.display = folderMode() ? "block" : "none";
   document.getElementById("folder-name").textContent = folder ? "📁 " + folder.name : "Ninguna carpeta elegida";
+  showSaveWhere();
   const hint = destHint();
   const hintEl = document.getElementById("dest-hint");
   hintEl.textContent = hint;
@@ -839,7 +851,7 @@ function exportFile(file) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-async function saveToApp(href, fileName) {
+async function saveToApp(href, fileName) {  // devuelve dónde quedó: "app" o, si falló, "browser"
   try {
     const dir = await getAppDir();
     const name = await saveToDir(dir, href);
@@ -848,34 +860,55 @@ async function saveToApp(href, fileName) {
     requestPersistentStorage();
     refreshAppUsage();
     if (document.getElementById("app-copy").checked) { exportFile(await (await dir.getFileHandle(name)).getFile()); }
+    return "app";
   } catch (e) {
     folderNotice("No se pudo guardar en la biblioteca de la app (" + (e.message || e) + "): se usó la descarga normal del navegador.", true);
     browserSave(href);
     if (fileName) { recordDownload(fileName); }
+    return "browser";
   }
+}
+
+// Dónde se guardarán (o quedaron) los archivos, a la vista en la tarjeta de la descarga y en «Dónde se guardan».
+function currentKind() { return appMode() ? "app" : folderMode() ? "folder" : "browser"; }
+function showSaveWhere() {
+  const el = document.getElementById("save-where");
+  if (el) { el.textContent = "Ahora se guarda en: " + whereLabel(currentKind(), folder && folder.name, document.getElementById("app-copy").checked) + "."; }
+}
+
+let savedWhere = { job: "", count: 0, kind: "" };
+function noteSaved(kind) {
+  if (!kind) { return; }
+  const same = savedWhere.job === currentJob && savedWhere.kind === kind;
+  savedWhere = { job: currentJob, kind, count: (same ? savedWhere.count : 0) + 1 };
+  const el = document.getElementById("saved-where");
+  el.textContent = "📁 " + savedSummary(savedWhere.count, kind, folder && folder.name, document.getElementById("app-copy").checked);
+  el.hidden = false;
 }
 
 let activeSaves = 0;  // guardados en curso: no se recarga la página a mitad de uno
 async function save(href, fileName) {
   activeSaves++;
-  try { await saveNow(href, fileName); } finally { activeSaves--; applyUpdateIfIdle(); }
+  try { noteSaved(await saveNow(href, fileName)); } finally { activeSaves--; applyUpdateIfIdle(); }
 }
 
-async function saveNow(href, fileName) {
-  if (appMode()) { await saveToApp(href, fileName); return; }
-  if (!folderMode()) { browserSave(href); if (fileName) { recordDownload(fileName); } return; }
+async function saveNow(href, fileName) {  // devuelve dónde quedó el archivo ("app" | "folder" | "browser"), o null si no se guardó
+  if (appMode()) { return saveToApp(href, fileName); }
+  if (!folderMode()) { browserSave(href); if (fileName) { recordDownload(fileName); } return "browser"; }
   if (!(await folderReady())) {
     folderNotice("Sin acceso a la carpeta elegida: se usó la descarga normal del navegador.", true);
     browserSave(href);
     if (fileName) { recordDownload(fileName); }
-    return;
+    return "browser";
   }
   try {
     const name = await saveToDir(folder, href);
     folderNotice("Guardado en «" + folder.name + "»: " + name, false);
     recordDownload(name);
+    return "folder";
   } catch (e) {
     folderNotice("No se pudo guardar en la carpeta (" + (e.message || e) + "). Usa «Guardar» o el ZIP.", true);
+    return null;
   }
 }
 
@@ -981,6 +1014,7 @@ function render(s) {
   updateSelection();
   renderItems(items, s.state === "running", s.bundle);
   if (s.state === "running") {
+    setCancel(true, "run", s.cancelling);
     show("running", s.playlist
       ? (items.length ? "Descargando la lista…" : "Leyendo la lista de reproducción…")
       : "Descargando… " + (s.progress || 0) + "%");
@@ -993,7 +1027,7 @@ function render(s) {
         + ". Tu descarga empezará cuando haya un hueco libre."
       : "Esperando turno…");
     submit.disabled = true; setRetry(false); bar(null);
-    setCancel(!items.length);  // los reintentos de un video de la lista no se cancelan
+    setCancel(!items.length, "queue", s.cancelling);  // los reintentos de un video de la lista no se cancelan al esperar turno
   } else if (s.state === "done") {
     show("done", s.playlist ? s.message : "Descarga completada: " + s.file);
     if (!s.playlist && s.file && folderMode()) {  // en modo carpeta el archivo se conserva: se puede repetir
@@ -1020,11 +1054,18 @@ function bar(value) {
   if (value !== null) { p.value = value; }
 }
 
-function setCancel(visible) {
-  document.getElementById("cancel-queued").style.display = visible ? "inline-block" : "none";
+let cancelMode = "";  // "queue" (esperando turno) | "run" (en curso): cambia el texto y si hay que confirmar
+function setCancel(visible, mode, cancelling) {
+  const b = document.getElementById("cancel-queued");
+  cancelMode = visible ? mode : "";
+  b.style.display = visible ? "inline-block" : "none";
+  b.disabled = !!cancelling;
+  b.textContent = cancelling ? (mode === "run" ? "Cancelando…" : "Saliendo de la cola…")
+    : mode === "run" ? "Cancelar descarga" : "Salir de la cola";
 }
 
 async function cancelQueued() {
+  if (cancelMode === "run" && !window.confirm("¿Cancelar la descarga en curso? Lo que falte no se descargará (lo ya terminado se conserva).")) { return; }
   try { await fetch("/api/downloads/cancel", { method: "POST" }); } catch (e) { /* se verá en el sondeo */ }
   poll();
 }
@@ -1098,6 +1139,7 @@ async function send(body) {
 
 document.getElementById("retry-all").addEventListener("click", retryAll);
 document.getElementById("cancel-queued").addEventListener("click", cancelQueued);
+document.getElementById("app-copy").addEventListener("change", showSaveWhere);
 
 // ---- Buscador y selección múltiple ----
 let busy = false;
@@ -1183,7 +1225,7 @@ function showVideos(title, items, canGoBack) {
     add.addEventListener("click", () => openAddMenu(add, () => [trackOf(v)]));
     if (libraryEntry(library, v.id)) { t.append(sourceTag(v.id)); }  // ya descargada: suena desde su archivo
     li.append(cb, t, watch, add);
-    ul.append(li);
+    ul.append(groupActions(li));
   });
   updateSelection();
 }
@@ -1210,7 +1252,7 @@ function showPlaylists(list) {
       b.addEventListener("click", fn);
       li.append(b);
     });
-    ul.append(li);
+    ul.append(groupActions(li));
   });
   updateSelection();
 }
@@ -1333,6 +1375,24 @@ function moveTrack(lists, id, from, to) {
   return true;
 }
 // </lists-data>
+
+// <save-where>
+// Dónde quedan los archivos descargados, en palabras. kind: "app" | "folder" | "browser".
+function whereLabel(kind, folderName, appCopy) {
+  if (kind === "app") {
+    return "la biblioteca de la app (dentro de este navegador; no aparece como archivos sueltos)"
+      + (appCopy ? " y una copia en la carpeta de descargas del navegador" : "");
+  }
+  if (kind === "folder") {
+    return folderName ? "la carpeta «" + folderName + "» de tu equipo" : "la carpeta que elijas (todavía no has elegido ninguna)";
+  }
+  return "la carpeta de descargas de tu navegador (normalmente «Descargas»; en Android, la carpeta Descargas del teléfono)";
+}
+
+function savedSummary(count, kind, folderName, appCopy) {
+  return (count === 1 ? "1 archivo guardado" : count + " archivos guardados") + " en " + whereLabel(kind, folderName, appCopy) + ".";
+}
+// </save-where>
 
 // <wipe-data>
 // Qué claves del almacenamiento local pertenecen al usuario (y se borran al limpiar). Con login llevan su prefijo; sin login son
@@ -2530,6 +2590,16 @@ function listButton(label, title, onClick, disabled) {
   return b;
 }
 
+// Reúne los botones y enlaces de una fila en un solo bloque: en pantallas estrechas pasan juntos a la línea de abajo
+// (el título ocupa todo el ancho) en lugar de repartirse entre dos líneas.
+function groupActions(li) {
+  const acts = document.createElement("span");
+  acts.className = "acts";
+  for (const el of [...li.children]) { if (el.tagName === "BUTTON" || el.tagName === "A") { acts.append(el); } }
+  if (acts.children.length) { li.append(acts); }
+  return li;
+}
+
 function countLabel(n) { return n + (n === 1 ? " canción" : " canciones"); }
 
 function renderLists() {
@@ -2562,7 +2632,7 @@ function renderListsIndex() {
       listButton("Abrir", "Abrir la lista " + l.name, () => { openListId = l.id; listsMsg(""); renderLists(); }),
       listButton("▶", "Reproducir la lista " + l.name, () => playTracks(l.tracks, 0), empty),
       listButton("🔀", "Reproducir en orden aleatorio la lista " + l.name, () => playShuffled(l.tracks), empty));
-    ul.append(li);
+    ul.append(groupActions(li));
   });
   if (sharedLists.length) {
     const head = document.createElement("li");
@@ -2583,7 +2653,7 @@ function renderListsIndex() {
         listButton("Abrir", "Abrir la lista " + l.name, () => { openListId = l.id; listsMsg(""); renderLists(); }),
         listButton("▶", "Reproducir la lista " + l.name, () => playTracks(l.tracks, 0), empty),
         listButton("🔀", "Reproducir en orden aleatorio la lista " + l.name, () => playShuffled(l.tracks), empty));
-      ul.append(li);
+      ul.append(groupActions(li));
     }
   }
   if (!lists.length) {
@@ -2654,7 +2724,7 @@ function renderListDetail(list) {
         listButton("↓", "Bajar «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i + 1) && persistLists()) { renderLists(); } }, i === list.tracks.length - 1),
         listButton("✕", "Quitar «" + t.title + "» de la lista", () => { if (removeTrack(lists, list.id, t.id) && persistLists()) { renderLists(); } }));
     }
-    ul.append(li);
+    ul.append(groupActions(li));
   });
 }
 
@@ -3575,6 +3645,7 @@ class DownloadState:
         # la página creería que la descarga nueva es una que ya guardó antes.
         self.epoch = secrets.token_hex(4)
         self.history: list[dict] = []
+        self.cancel = threading.Event()  # la persona pidió cancelar la descarga en curso
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -3587,6 +3658,7 @@ class DownloadState:
                 "bundle": self.bundle,
                 "job": self.job,
                 "epoch": self.epoch,
+                "cancelling": self.cancel.is_set() and self.state in ("queued", "running"),
                 "items": [dict(it) for it in self.items],
             }
 
@@ -3610,6 +3682,14 @@ class DownloadState:
             if self.state == "queued" and self.new_job and self.ticket is not None:
                 return self.ticket
             return None
+
+    def request_cancel(self) -> bool:
+        """Pide cancelar la descarga que está en curso. False si no hay ninguna."""
+        with self.lock:
+            if self.state != "running":
+                return False
+            self.cancel.set()
+            return True
 
     def abort_queued(self) -> Path | None:
         """Deja la sesión en reposo tras cancelar. Devuelve el directorio a borrar."""
@@ -3681,12 +3761,19 @@ class DownloadState:
             self.ticket, self.new_job = ticket, True
             self.playlist, self.items, self.mode, self.url = playlist, [], mode, url
             self.bundle = bundle
+            self.cancel.clear()
             self.job += 1
             self.path, self.item_paths, self.item_urls, self.root = None, {}, [], None
             return True, stale
 
     def set_progress(self, pct: float, i: int | None = None) -> None:
-        """Avance de un video (i) o del video suelto (None). Nunca retrocede."""
+        """Avance de un video (i) o del video suelto (None). Nunca retrocede.
+
+        Si se pidió cancelar, lanza DownloadCancelledError: yt-dlp llama aquí en cada trozo que baja, así que la descarga
+        se interrumpe a los pocos instantes (el tramo final de ffmpeg no se puede cortar a la mitad).
+        """
+        if self.cancel.is_set():
+            raise DownloadCancelledError(CANCELLED_MESSAGE)
         with self.lock:
             value = int(pct)
             if i is None:
@@ -3711,6 +3798,7 @@ class DownloadState:
             ):
                 return "busy", None, self.mode, None
             self.state, self.message = "queued", None
+            self.cancel.clear()
             self.ticket, self.new_job = ticket, False
             self.items[i].update(state="pending", message=None, progress=0, file=None)
             return "ok", self.item_urls[i], self.mode, self.root
@@ -3782,6 +3870,8 @@ def _run(state: DownloadState, url: str, mode: str, dest: Path) -> None:
         result = Path(
             downloader.download(url, mode, dest, on_progress=state.set_progress)  # type: ignore[arg-type]
         )
+        if state.cancel.is_set():  # se pidió cancelar justo al terminar: se respeta y no se entrega el archivo
+            raise DownloadCancelledError(CANCELLED_MESSAGE)
     except SilentDownloadError as exc:
         shutil.rmtree(dest, ignore_errors=True)
         state.finish("error", message=str(exc))
@@ -3807,6 +3897,9 @@ def _run_entries(state: DownloadState, get_entries, mode: str, root: Path) -> No
         entries = get_entries()
         state.set_items(entries)
         for i, entry in enumerate(entries):
+            if state.cancel.is_set():  # los que faltan no se descargan y quedan para reintentar
+                state.update_item(i, "error", message="Cancelada")
+                continue
             _download_item(state, i, entry.url, mode, root)
     except SilentDownloadError as exc:
         shutil.rmtree(root, ignore_errors=True)
@@ -3843,7 +3936,12 @@ def _download_item(state: DownloadState, i: int, url: str, mode: str, root: Path
 
 def _finish_playlist(state: DownloadState) -> None:
     ok, total = state.summary()
-    if ok == 0:
+    if state.cancel.is_set():
+        if ok == 0:
+            state.finish("error", message=CANCELLED_MESSAGE)
+        else:
+            state.finish("done", message=f"Cancelada: {ok} de {total} videos descargados. Puedes reintentar los demás.")
+    elif ok == 0:
         state.finish("error", message="No se pudo descargar ningún video de la lista.")
     else:
         state.finish("done", message=f"Lista completada: {ok} de {total} videos descargados.")
@@ -4314,13 +4412,14 @@ def create_app() -> FastAPI:
 
     @app.post("/api/downloads/cancel", status_code=202)
     def cancel_download(request: Request) -> JSONResponse:
-        ticket = request.state.dl.cancel_queued()
-        if ticket is None:
-            return JSONResponse(
-                {"detail": "Solo se puede cancelar una descarga que sigue en la cola."}, status_code=409
-            )
-        scheduler.cancel(ticket)
-        return JSONResponse({"state": "cancelling"}, status_code=202)
+        state: DownloadState = request.state.dl
+        ticket = state.cancel_queued()
+        if ticket is not None:  # esperando turno: se sale de la cola
+            scheduler.cancel(ticket)
+            return JSONResponse({"state": "cancelling"}, status_code=202)
+        if state.request_cancel():  # en curso: se interrumpe a los pocos instantes
+            return JSONResponse({"state": "cancelling"}, status_code=202)
+        return JSONResponse({"detail": "No hay ninguna descarga en cola ni en curso que cancelar."}, status_code=409)
 
     @app.post("/api/downloads/{index}/retry", status_code=202)
     def retry_item(index: int, request: Request) -> JSONResponse:

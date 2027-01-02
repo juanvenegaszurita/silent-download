@@ -68,7 +68,7 @@ def test_initial_status_idle(client):
     epoch = data.pop("epoch")
     assert len(epoch) == 8 and int(epoch, 16) >= 0  # identificador de arranque (ver test_web_epoch.py)
     assert data == {
-        "state": "idle", "message": None, "file": None, "progress": None, "playlist": False, "bundle": False, "job": 0, "items": [],
+        "state": "idle", "message": None, "file": None, "progress": None, "playlist": False, "bundle": False, "job": 0, "cancelling": False, "items": [],
     }
 
 

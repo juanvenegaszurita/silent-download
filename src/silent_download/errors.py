@@ -16,3 +16,7 @@ class MissingDependencyError(SilentDownloadError):
 
 class DownloadError(SilentDownloadError):
     """Falló la descarga."""
+
+
+class DownloadCancelledError(SilentDownloadError):
+    """La persona canceló la descarga mientras estaba en curso."""

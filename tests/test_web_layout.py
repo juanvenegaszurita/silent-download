@@ -106,3 +106,21 @@ def test_tab_behaviour_is_wired():
     for marker in ("function showTab", "hashchange", "ArrowRight", "ArrowLeft", "Home", "End",
                    "updateDownloadsBadge", 'showTab("descargas")', "history.replaceState(null, \"\", \"#\" + name)"):
         assert marker in html
+
+
+def test_long_titles_stay_readable_on_narrow_phones():
+    """En celular los botones de cada fila pasan juntos a la línea de abajo y el título usa todo el ancho.
+
+    Con `overflow-wrap: anywhere` y sin `min-width: 0`, el título se estrechaba hasta ~100 px y se partía letra a letra.
+    """
+    page = TestClient(web.create_app()).get("/").text
+    css = page.split("<style>")[1].split("</style>")[0]
+    for selector in ("#lists-index .t, #list-tracks .t", "#result-list .t", "#history-list .t", "#items .t"):
+        rule = css.split(selector + " {")[1].split("}")[0]
+        assert "flex: 1 1 12rem" in rule and "min-width: 0" in rule and "overflow-wrap: break-word" in rule, selector
+    assert not [ln for ln in css.splitlines() if ".t {" in ln and "overflow-wrap: anywhere" in ln]  # ninguna regla de título lo usa
+    for selector in ("#lists-index li, #list-tracks li", "#result-list li", "#history-list li", "#items li"):
+        assert "flex-wrap: wrap" in css.split(selector + " {")[1].split("}")[0], selector
+    assert ".acts { display: flex;" in css
+    # las filas de la biblioteca y de los resultados agrupan sus botones
+    assert page.count("ul.append(groupActions(li))") == 5 and "function groupActions(li)" in page

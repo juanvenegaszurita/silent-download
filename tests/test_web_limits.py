@@ -131,7 +131,6 @@ def test_cancel_queued_download(monkeypatch):
     for i, c in enumerate((first, second, third)):
         c.post("/api/downloads", json={"url": URL + str(i)})
     wait_for(first, {"running"})
-    assert first.post("/api/downloads/cancel").status_code == 409  # en curso: no se cancela
     assert second.post("/api/downloads/cancel").status_code == 202
     assert wait_for(second, {"idle"})["state"] == "idle"
     assert third.get("/api/status").json()["position"] == 1
