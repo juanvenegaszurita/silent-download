@@ -6,7 +6,7 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "8002:8000"
     environment:
       # Usuario master: obligatorio, sin él el contenedor no arranca.
       SILENT_DOWNLOAD_MASTER_EMAIL: ${SILENT_DOWNLOAD_MASTER_EMAIL:?Define SILENT_DOWNLOAD_MASTER_EMAIL}
