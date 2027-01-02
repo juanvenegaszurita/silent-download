@@ -38,6 +38,9 @@ log = logging.getLogger("silent_download.web")
 
 MAX_PLAYLIST = 100
 MAX_HISTORY = 20  # descargas recordadas por sesión
+SESSION_TTL = 30 * 60  # segundos sin actividad tras los que se descarta una sesión inactiva (y sus archivos sin recoger)
+SWEEP_EVERY = 60  # cada cuánto, como mucho, se buscan sesiones caducadas
+STALE_TEMP_AGE = 3600  # los temporales de un arranque anterior se borran al pasar esta edad
 MAX_SESSIONS = 200  # sesiones en memoria; se expulsa la menos usada que no esté descargando
 MAX_CONCURRENT = 3  # descargas simultáneas en todo el servidor; el resto espera en cola
 MAX_QUEUE = 20  # descargas esperando turno; con la cola llena se responde 503
@@ -284,6 +287,12 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     </span>
   </div>
   <div id="player-hint" class="notice" hidden></div>
+  <details id="keys-help"><summary>Atajos de teclado</summary>
+    <p><kbd>Espacio</kbd>/<kbd>K</kbd> pausa (mantén <kbd>Espacio</kbd> para 2×) · <kbd>←</kbd>/<kbd>→</kbd> 5 s · <kbd>J</kbd>/<kbd>L</kbd> 10 s ·
+    <kbd>↑</kbd>/<kbd>↓</kbd> volumen · <kbd>M</kbd> silencio · <kbd>0</kbd>–<kbd>9</kbd> saltar a esa décima · <kbd>Inicio</kbd>/<kbd>Fin</kbd> ·
+    <kbd>N</kbd>/<kbd>P</kbd> siguiente/anterior · <kbd>&lt;</kbd>/<kbd>&gt;</kbd> velocidad · <kbd>I</kbd> ventana flotante ·
+    <kbd>F</kbd> pantalla completa · <kbd>/</kbd> buscar</p>
+  </details>
   <div class="size-control">
     <label for="player-size">Tamaño</label>
     <span class="lim">Pequeño</span>
@@ -457,6 +466,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
     <div class="pb-right">
       <span aria-hidden="true">🔊</span>
       <input type="range" id="pb-vol" min="0" max="100" value="80" aria-label="Volumen">
+      <button type="button" id="pb-speed" title="Velocidad de reproducción (teclas &lt; y &gt;)" aria-label="Velocidad">1×</button>
+      <button type="button" id="pb-pip" title="Ventana flotante (tecla I)" aria-label="Ventana flotante" hidden>⧉</button>
       <button type="button" id="pb-queue" aria-expanded="false" aria-controls="queue-panel">☰ Cola</button>
     </div>
   </div>
@@ -1470,7 +1481,117 @@ const prefs = {
   shuffle: pref("shuffle", "0") === "1",
   repeat: ["off", "all", "one"].includes(pref("repeat", "off")) ? pref("repeat", "off") : "off",
   volume: Number.isFinite(Number(pref("volume", "80"))) ? Math.min(100, Math.max(0, Number(pref("volume", "80")))) : 80,
+  speed: 1,
 };
+
+// <player-keys>
+// Lógica pura del reproductor: velocidad, posición guardada y atajos de teclado (se prueba con Node).
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const HOLD_SPEED = 2;  // al mantener pulsado Espacio
+const RESUME_MAX = 200;  // posiciones recordadas
+const RESUME_MIN = 5;  // antes de estos segundos no vale la pena retomar
+const RESUME_TAIL = 10;  // ni a menos de estos segundos del final
+
+function parseSpeed(v) {
+  const n = Number(v);
+  return SPEEDS.includes(n) ? n : 1;
+}
+
+function stepSpeed(cur, dir) {  // dir: +1 más rápido, -1 más lento; se queda en los extremos
+  const i = SPEEDS.indexOf(parseSpeed(cur));
+  return SPEEDS[Math.min(SPEEDS.length - 1, Math.max(0, i + dir))];
+}
+
+function cycleSpeed(cur) {  // para el botón: rueda y vuelve a 0.5
+  const i = SPEEDS.indexOf(parseSpeed(cur));
+  return SPEEDS[(i + 1) % SPEEDS.length];
+}
+
+function fmtSpeed(v) { return String(v).replace(".", ",") + "×"; }
+
+function resumeSet(store, id, t, dur, now) {  // devuelve un almacén nuevo (no modifica el recibido)
+  const next = Object.assign({}, store);
+  const done = !Number.isFinite(dur) || dur <= 0 || t < RESUME_MIN || t > dur - RESUME_TAIL;
+  if (done) { delete next[id]; return next; }  // al principio o casi al final: se empieza de cero
+  next[id] = { t: Math.floor(t), at: now };
+  const ids = Object.keys(next);
+  if (ids.length > RESUME_MAX) {
+    ids.sort((a, b) => next[a].at - next[b].at);
+    for (const old of ids.slice(0, ids.length - RESUME_MAX)) { delete next[old]; }
+  }
+  return next;
+}
+
+function resumeGet(store, id, dur) {
+  const e = store && Object.prototype.hasOwnProperty.call(store, id) ? store[id] : null;
+  if (!e || !Number.isFinite(e.t) || e.t < RESUME_MIN) { return 0; }
+  if (Number.isFinite(dur) && dur > 0 && e.t > dur - RESUME_TAIL) { return 0; }
+  return e.t;
+}
+
+function resumeParse(text) {  // lo guardado puede estar corrupto: se filtra entrada por entrada
+  let raw;
+  try { raw = JSON.parse(text); } catch (e) { return {}; }
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) { return out; }
+  for (const id of Object.keys(raw)) {
+    const e = raw[id];
+    if (/^[A-Za-z0-9_-]{11}$/.test(id) && e && Number.isFinite(e.t) && e.t >= 0 && Number.isFinite(e.at)) { out[id] = { t: e.t, at: e.at }; }
+  }
+  return out;
+}
+
+// Atajo -> acción. `ev`: { key, shift, mod (Ctrl/Alt/Meta), typing (escribiendo en un campo), onButton (foco en botón/enlace), onRange (foco en deslizador) }
+function shortcutAction(ev) {
+  if (ev.mod || ev.typing) { return null; }
+  const k = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+  if (k === " ") { return ev.onButton ? null : "space"; }  // Espacio sobre un botón lo activa el propio botón
+  if (k === "k") { return "toggle"; }
+  if (ev.onRange && k.startsWith("Arrow")) { return null; }  // en un deslizador las flechas ya lo mueven
+  if (k === "ArrowLeft") { return "back5"; }
+  if (k === "ArrowRight") { return "fwd5"; }
+  if (k === "j") { return "back10"; }
+  if (k === "l") { return "fwd10"; }
+  if (k === "ArrowUp") { return "volup"; }
+  if (k === "ArrowDown") { return "voldown"; }
+  if (k === "m") { return "mute"; }
+  if (k === "Home") { return "start"; }
+  if (k === "End") { return "end"; }
+  if (k >= "0" && k <= "9" && k.length === 1) { return "jump" + k; }
+  if (k === "n") { return "next"; }
+  if (k === "p") { return "prev"; }
+  if (k === ">" || (k === "." && ev.shift)) { return "faster"; }
+  if (k === "<" || (k === "," && ev.shift)) { return "slower"; }
+  if (k === "i") { return "pip"; }
+  if (k === "f") { return "fullscreen"; }
+  if (k === "/") { return "search"; }
+  return null;
+}
+
+function clampSeek(t, delta, dur) {
+  const target = t + delta;
+  if (!Number.isFinite(dur) || dur <= 0) { return Math.max(0, target); }
+  return Math.min(Math.max(0, target), dur);
+}
+// </player-keys>
+prefs.speed = parseSpeed(pref("speed", "1"));
+let resumeStore = {};
+try { resumeStore = resumeParse(localStorage.getItem("sd.resume")); } catch (e) { /* sin almacenamiento */ }
+let lastResumeSave = 0;
+
+function persistResume() { try { localStorage.setItem("sd.resume", JSON.stringify(resumeStore)); } catch (e) { /* sin almacenamiento */ } }
+
+function noteProgress(cur, dur) {  // cada pocos segundos recuerda dónde va la canción
+  const t = currentTrack();
+  if (!t || !P.playing || !(cur > 0) || !(dur > 0) || Date.now() - lastResumeSave < 5000) { return; }
+  lastResumeSave = Date.now();
+  resumeStore = resumeSet(resumeStore, t.id, cur, dur, Date.now());
+  persistResume();
+}
+
+function forgetResume(t) {
+  if (t && resumeStore[t.id]) { delete resumeStore[t.id]; persistResume(); }
+}
 
 const P = { q: null, token: 0, engine: null, el: null, yt: null, objectUrl: null, playing: false, poll: null };
 const linkedFiles = new Map();  // nombre -> File (carpeta vinculada en solo lectura, sin acceso a carpetas)
@@ -1517,6 +1638,7 @@ function renderProgress(cur, dur) {
   seekEl.disabled = !ok;
   document.getElementById("pb-dur").textContent = ok ? fmtClock(dur) : "–:––";
   if (seeking) { return; }
+  noteProgress(cur, dur);
   document.getElementById("pb-cur").textContent = fmtClock(cur);
   seekEl.value = ok ? String(Math.min(1000, Math.round(cur / dur * 1000))) : "0";
 }
@@ -1604,6 +1726,7 @@ function startLocal(t, loc) {
   P.el = el;
   el.src = P.objectUrl;
   el.volume = prefs.volume / 100;
+  el.defaultPlaybackRate = el.playbackRate = prefs.speed;
   showStage(isVideo ? "video" : "art");
   setSource("local");
   el.play().catch((e) => {  // el navegador pudo bloquear el inicio automático
@@ -1639,7 +1762,7 @@ function loadYtApi() {
 
 function ytStateChange(e) {
   const S = window.YT.PlayerState;
-  if (e.data === S.ENDED) { setPlaying(false); advance(true); }
+  if (e.data === S.ENDED) { forgetResume(currentTrack()); setPlaying(false); advance(true); }
   else if (e.data === S.PLAYING) { setPlaying(true); }
   else if (e.data === S.PAUSED) { setPlaying(false); }
 }
@@ -1659,9 +1782,12 @@ async function startYouTube(t, token) {
   const api = await loadYtApi();
   if (token !== P.token) { return; }
   if (api) {  // con la API oficial se sabe cuándo termina cada video y la cola sigue sola
+    const at = resumeGet(resumeStore, t.id, NaN);
+    if (at) { toast("Retomando en " + fmtClock(at) + "."); }
     if (P.yt && P.yt.loadVideoById && ytBox.querySelector("iframe")) {
-      P.yt.loadVideoById(t.id);
+      P.yt.loadVideoById({ videoId: t.id, startSeconds: at });
       P.yt.setVolume(prefs.volume);
+      applyYtSpeed(prefs.speed);
       startPoll();
       return;
     }
@@ -1672,9 +1798,9 @@ async function startYouTube(t, token) {
     P.yt = new window.YT.Player("yt-holder", {
       host: "https://www.youtube-nocookie.com",
       width: "356", height: "200", videoId: t.id,
-      playerVars: { autoplay: 1, rel: 0, playsinline: 1, origin: location.origin },
+      playerVars: { autoplay: 1, rel: 0, playsinline: 1, origin: location.origin, start: at },
       events: {
-        onReady: (e) => { e.target.setVolume(prefs.volume); applyPlayerSize(); startPoll(); },
+        onReady: (e) => { e.target.setVolume(prefs.volume); applyYtSpeed(prefs.speed); applyPlayerSize(); startPoll(); },
         onStateChange: ytStateChange,
         onError: ytError,
       },
@@ -1825,6 +1951,36 @@ function togglePlay(force) {
   else if (want) { playCurrent(true); }
 }
 
+function applyYtSpeed(rate) {  // YouTube solo admite ciertas velocidades: se usa la más cercana
+  if (!(P.yt && P.yt.setPlaybackRate)) { return; }
+  try {
+    const ok = (P.yt.getAvailablePlaybackRates && P.yt.getAvailablePlaybackRates()) || SPEEDS;
+    const best = ok.reduce((a, b) => (Math.abs(b - rate) < Math.abs(a - rate) ? b : a), ok[0]);
+    P.yt.setPlaybackRate(best);
+  } catch (e) { /* aún no está listo */ }
+}
+
+function applySpeed(rate) {  // rate: velocidad efectiva (la preferida o la temporal de «mantener Espacio»)
+  audioEl.defaultPlaybackRate = audioEl.playbackRate = rate;
+  videoEl.defaultPlaybackRate = videoEl.playbackRate = rate;
+  applyYtSpeed(rate);
+}
+
+function setSpeed(rate) {
+  prefs.speed = parseSpeed(rate);
+  setPref("speed", prefs.speed);
+  applySpeed(prefs.speed);
+  document.getElementById("pb-speed").textContent = fmtSpeed(prefs.speed);
+}
+
+function setVolumeTo(v) {
+  prefs.volume = Math.min(100, Math.max(0, Math.round(v)));
+  setPref("volume", prefs.volume);
+  document.getElementById("pb-vol").value = String(prefs.volume);
+  audioEl.volume = videoEl.volume = prefs.volume / 100;
+  if (P.yt && P.yt.setVolume) { try { P.yt.setVolume(prefs.volume); } catch (e) { /* aún no está listo */ } }
+}
+
 function seekSeconds(sec) {
   if (!Number.isFinite(sec) || sec < 0) { return; }
   if (P.engine === "local" && P.el) { P.el.currentTime = sec; }
@@ -1891,7 +2047,12 @@ for (const el of [audioEl, videoEl]) {
   el.addEventListener("durationchange", () => { if (el === P.el) { renderProgress(el.currentTime, el.duration); } });
   el.addEventListener("play", () => { if (el === P.el) { setPlaying(true); } });
   el.addEventListener("pause", () => { if (el === P.el && !el.ended) { setPlaying(false); } });
-  el.addEventListener("ended", () => { if (el === P.el) { setPlaying(false); advance(true); } });
+  el.addEventListener("loadedmetadata", () => {  // retoma donde se quedó (si no estaba casi al final)
+    const t = currentTrack();
+    const at = el === P.el && t ? resumeGet(resumeStore, t.id, el.duration) : 0;
+    if (at) { el.currentTime = at; toast("Retomando en " + fmtClock(at) + "."); }
+  });
+  el.addEventListener("ended", () => { if (el === P.el) { forgetResume(currentTrack()); setPlaying(false); advance(true); } });
   el.addEventListener("error", () => { if (el === P.el && el.getAttribute("src")) { localFailed(); } });
 }
 
@@ -1931,11 +2092,95 @@ seekEl.addEventListener("change", () => {
 });
 const volEl = document.getElementById("pb-vol");
 volEl.value = String(prefs.volume);
-volEl.addEventListener("input", () => {
-  prefs.volume = Number(volEl.value);
-  setPref("volume", prefs.volume);
-  audioEl.volume = videoEl.volume = prefs.volume / 100;
-  if (P.yt && P.yt.setVolume) { try { P.yt.setVolume(prefs.volume); } catch (e) { /* aún no está listo */ } }
+volEl.addEventListener("input", () => setVolumeTo(Number(volEl.value)));
+
+// ---- Velocidad, ventana flotante y atajos de teclado ----
+document.getElementById("pb-speed").textContent = fmtSpeed(prefs.speed);
+document.getElementById("pb-speed").addEventListener("click", () => setSpeed(cycleSpeed(prefs.speed)));
+
+const pipBtn = document.getElementById("pb-pip");
+pipBtn.hidden = !document.pictureInPictureEnabled;
+async function togglePip() {
+  try {
+    if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; }
+    if (P.engine === "local" && P.el === videoEl && document.pictureInPictureEnabled) { await videoEl.requestPictureInPicture(); return; }
+  } catch (e) { toast("No se pudo abrir la ventana flotante.", true); return; }
+  toast("La ventana flotante solo está disponible para videos descargados (los de YouTube usan sus propios controles).", true);
+}
+pipBtn.addEventListener("click", togglePip);
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+  const target = P.engine === "local" && P.el === videoEl ? videoEl : P.engine === "yt" ? ytBox : null;
+  if (!target || !target.requestFullscreen) { toast("La pantalla completa solo aplica a videos.", true); return; }
+  target.requestFullscreen().catch(() => toast("No se pudo pasar a pantalla completa.", true));
+}
+
+function skipBy(delta) {
+  const [c, d] = mediaTimes();
+  seekSeconds(clampSeek(c, delta, d));
+}
+
+let mutedFrom = 0;
+function runShortcut(action) {
+  if (action === "search") { document.getElementById("q").focus(); return true; }
+  if (!P.q) { return false; }  // lo demás solo aplica con el reproductor abierto
+  if (action.startsWith("jump")) { const d = mediaTimes()[1]; if (d > 0) { seekSeconds(d * Number(action.slice(4)) / 10); } return true; }
+  switch (action) {
+    case "toggle": togglePlay(); break;
+    case "back5": skipBy(-5); break;
+    case "fwd5": skipBy(5); break;
+    case "back10": skipBy(-10); break;
+    case "fwd10": skipBy(10); break;
+    case "volup": setVolumeTo(prefs.volume + 5); break;
+    case "voldown": setVolumeTo(prefs.volume - 5); break;
+    case "mute":
+      if (prefs.volume > 0) { mutedFrom = prefs.volume; setVolumeTo(0); } else { setVolumeTo(mutedFrom || 80); }
+      break;
+    case "start": seekSeconds(0); break;
+    case "end": { const d = mediaTimes()[1]; if (d > 0) { seekSeconds(Math.max(0, d - 1)); } break; }
+    case "next": advance(false); break;
+    case "prev": previous(); break;
+    case "faster": setSpeed(stepSpeed(prefs.speed, 1)); break;
+    case "slower": setSpeed(stepSpeed(prefs.speed, -1)); break;
+    case "pip": togglePip(); break;
+    case "fullscreen": toggleFullscreen(); break;
+    default: return false;
+  }
+  return true;
+}
+
+let holdTimer = null, holdBoost = false;
+function shortcutEvent(e) {
+  const t = e.target, tag = t && t.tagName ? t.tagName.toLowerCase() : "";
+  return {
+    key: e.key, shift: e.shiftKey, mod: e.ctrlKey || e.altKey || e.metaKey,
+    typing: tag === "textarea" || tag === "select" || (tag === "input" && !["range", "checkbox", "radio", "button"].includes(t.type)) || !!(t && t.isContentEditable),
+    onButton: tag === "button" || tag === "a" || tag === "summary" || (tag === "input" && ["checkbox", "radio", "button"].includes(t.type)),
+    onRange: tag === "input" && t.type === "range",
+  };
+}
+document.addEventListener("keydown", (e) => {
+  const action = shortcutAction(shortcutEvent(e));
+  if (!action) { return; }
+  if (action === "space") {  // toque corto = pausa; mantenido = 2× mientras se sostiene
+    if (!P.q) { return; }
+    e.preventDefault();
+    if (e.repeat || holdTimer) { return; }
+    holdTimer = setTimeout(() => { holdBoost = true; applySpeed(HOLD_SPEED); }, 400);
+    return;
+  }
+  if (runShortcut(action)) { e.preventDefault(); }
+});
+document.addEventListener("keyup", (e) => {
+  if (e.key !== " " || !holdTimer) { return; }
+  clearTimeout(holdTimer);
+  holdTimer = null;
+  if (holdBoost) { holdBoost = false; applySpeed(prefs.speed); } else { togglePlay(); }
+});
+window.addEventListener("blur", () => {  // si se pierde el foco con Espacio pulsado, no se queda a 2×
+  if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+  if (holdBoost) { holdBoost = false; applySpeed(prefs.speed); }
 });
 window.addEventListener("resize", syncBarHeight);
 updateModeButtons();
@@ -2927,31 +3172,74 @@ def _retry_item(state: DownloadState, i: int, url: str, mode: str, root: Path) -
 
 
 class Sessions:
-    """Una DownloadState por sesión de navegador (cookie), con tope y expulsión LRU."""
+    """Una DownloadState por sesión de navegador (cookie), con tope, expulsión LRU y caducidad por inactividad."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock=time.monotonic, ttl: float = SESSION_TTL) -> None:
         self.lock = threading.Lock()
         self._by_id: OrderedDict[str, DownloadState] = OrderedDict()
+        self._seen: dict[str, float] = {}
+        self._clock = clock
+        self._ttl = ttl
+        self._last_sweep = clock()
+
+    def _sweep(self, now: float, keep: str | None) -> list[Path]:
+        """Descarta (con el lock tomado) las sesiones sin actividad que no estén descargando."""
+        self._last_sweep = now
+        roots: list[Path] = []
+        for sid in list(self._by_id):
+            state = self._by_id[sid]
+            if sid != keep and now - self._seen.get(sid, now) >= self._ttl and not state.is_busy():
+                del self._by_id[sid]
+                self._seen.pop(sid, None)
+                if state.root is not None:
+                    roots.append(state.root)
+        return roots
 
     def get(self, sid: str | None) -> tuple[str, DownloadState]:
         evicted: list[Path] = []
         with self.lock:
+            now = self._clock()
+            if now - self._last_sweep >= min(SWEEP_EVERY, self._ttl):
+                evicted += self._sweep(now, sid)
             if sid is not None and sid in self._by_id:
                 self._by_id.move_to_end(sid)
-                return sid, self._by_id[sid]
-            sid = secrets.token_urlsafe(24)  # nunca se reutiliza un id que mande el cliente
-            state = self._by_id[sid] = DownloadState()
-            for old in list(self._by_id):
-                if len(self._by_id) <= MAX_SESSIONS:
-                    break
-                candidate = self._by_id[old]
-                if old != sid and not candidate.is_busy():
-                    del self._by_id[old]
-                    if candidate.root is not None:
-                        evicted.append(candidate.root)
+                self._seen[sid] = now
+                result = sid, self._by_id[sid]
+            else:
+                sid = secrets.token_urlsafe(24)  # nunca se reutiliza un id que mande el cliente
+                state = self._by_id[sid] = DownloadState()
+                self._seen[sid] = now
+                for old in list(self._by_id):
+                    if len(self._by_id) <= MAX_SESSIONS:
+                        break
+                    candidate = self._by_id[old]
+                    if old != sid and not candidate.is_busy():
+                        del self._by_id[old]
+                        self._seen.pop(old, None)
+                        if candidate.root is not None:
+                            evicted.append(candidate.root)
+                result = sid, state
         for root in evicted:
             shutil.rmtree(root, ignore_errors=True)
-        return sid, state
+        return result
+
+
+def clean_stale_temp(max_age: float = STALE_TEMP_AGE, base: Path | None = None) -> int:
+    """Borra los `silent-download-*` que un arranque anterior dejó en el directorio temporal (caída o reinicio)."""
+    base = base or Path(tempfile.gettempdir())
+    removed = 0
+    try:
+        candidates = list(base.glob("silent-download-*"))
+    except OSError:
+        return 0
+    for path in candidates:
+        try:
+            if path.is_dir() and not path.is_symlink() and time.time() - path.stat().st_mtime >= max_age:
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def _make_zip(sources: list[tuple[int, Path]]) -> Path:
@@ -3007,6 +3295,7 @@ def _too_many(detail: str, wait: float, status_code: int = 429) -> JSONResponse:
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Silent Download", docs_url=None, redoc_url=None, openapi_url=None)
+    clean_stale_temp()
     sessions = Sessions()
     app.state.sessions = sessions  # solo lectura; lo usan las pruebas
     scheduler = Scheduler(MAX_CONCURRENT)
