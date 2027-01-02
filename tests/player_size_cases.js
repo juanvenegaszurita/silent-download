@@ -52,6 +52,44 @@ test("sin ancho útil nunca baja de 200 px", () => {
   assert.strictEqual(playerWidth(100, -5), 200);
 });
 
+test("archivos locales: el mínimo es 40 × 50 px", () => {
+  const L = PLAYER_LIMITS.local;
+  assert.strictEqual(playerWidth(0, 702, L), 40);
+  assert.strictEqual(playerHeight(playerWidth(0, 702, L), L), 50);   // 40×50: el alto mínimo manda sobre el 16:9
+  assert.strictEqual(playerWidth(100, 702, L), 702);
+  assert.strictEqual(playerHeight(702, L), 395);
+  assert.strictEqual(playerWidth(50, 702, L), 371);
+  assert.strictEqual(playerHeight(89, L), 50);                       // 89×16:9 = 50: el cambio de regla
+  assert.strictEqual(playerHeight(200, L), 113);                     // ya sin forzar 200 px
+  // en un móvil (324 px) también hay recorrido completo, de 40 a 324
+  assert.strictEqual(playerWidth(0, 324, L), 40);
+  assert.strictEqual(playerWidth(100, 324, L), 324);
+  assert.ok(playerWidth(1, 324, L) > 40);
+});
+
+test("YouTube mantiene su mínimo aunque se pase el límite local por error", () => {
+  // sin `lim` (y con el de YouTube) no se baja de lo que exige YouTube: 200×200 visibles
+  assert.strictEqual(playerWidth(0, 702), 356);
+  assert.strictEqual(playerWidth(0, 702, PLAYER_LIMITS.youtube), 356);
+  assert.strictEqual(playerHeight(356), 200);
+  assert.strictEqual(playerHeight(playerWidth(0, 324)), 200);
+  assert.strictEqual(playerWidth(0, 324), 200);
+  assert.ok(PLAYER_LIMITS.local.minW < PLAYER_LIMITS.youtube.absW);
+  assert.strictEqual(PLAYER_LIMITS.youtube.absW, 200);
+});
+
+test("con cualquier límite nunca pasa de lo disponible ni del mínimo propio", () => {
+  for (const L of [PLAYER_LIMITS.youtube, PLAYER_LIMITS.local]) {
+    for (let avail = 10; avail <= 2400; avail += 53) {
+      for (let pos = -10; pos <= 110; pos += 9) {
+        const w = playerWidth(pos, avail, L);
+        assert.ok(w >= L.absW && w <= Math.max(avail, L.absW), "fuera de rango " + avail + "/" + pos);
+        assert.ok(playerHeight(w, L) >= L.minH);
+      }
+    }
+  }
+});
+
 test("crece de forma monótona con el control", () => {
   for (const avail of [360, 500, 736, 1000]) {
     let previous = 0;

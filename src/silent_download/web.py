@@ -147,12 +147,13 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
            box-shadow: var(--shadow-2); }
   #toast.err { background: rgb(var(--c-error)); color: rgb(var(--c-on-error)); }
 
-  /* Tamaño del video: lo fija el control deslizante entre el mínimo de YouTube (200 px de alto, 16:9) y el ancho disponible */
+  /* Tamaño del video: lo fija el control deslizante entre el mínimo (YouTube 356×200; archivo local 40×50) y el ancho disponible */
   #player-frame iframe { display: block; margin: .6rem auto; max-width: 100%; min-width: 200px; min-height: 200px;
                          border: 0; border-radius: .4rem; background: #000; }
   .size-control { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
   .size-control label { margin: 0; font-size: .9rem; } .size-control .lim { color: var(--color-text-muted); font-size: .8rem; }
   .size-control input[type=range] { flex: 1; min-width: 8rem; accent-color: var(--color-primary); }
+  .size-note { flex-basis: 100%; color: var(--color-text-muted); font-size: .8rem; }
   .size-control output { min-width: 7.5rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--color-text-muted); font-size: .85rem; }
   /* Barra inferior del reproductor y cola (estilo YouTube Music) */
   body.has-pbar { padding-bottom: calc(var(--pbar-h, 7rem) + 1rem); }
@@ -182,10 +183,14 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   #queue-list .tag { margin-right: .8rem; }
   .tag { font-size: .72rem; color: var(--color-text-muted); border: 1px solid var(--color-border); border-radius: 1rem; padding: 0 .4rem; white-space: nowrap; }
   .tag.local { color: var(--color-primary); border-color: var(--color-primary); }
-  #local-video { margin: .6rem auto; background: #000; border-radius: .4rem; max-width: 100%; min-width: 200px; min-height: 200px; }
-  #local-art { margin: .6rem auto; max-width: 100%; min-width: 200px; min-height: 200px; border-radius: .4rem; align-items: center;
+  #local-video { margin: .6rem auto; background: #000; border-radius: .4rem; max-width: 100%; min-width: 40px; min-height: 50px; }
+  #local-art { margin: .6rem auto; max-width: 100%; min-width: 40px; min-height: 50px; overflow: hidden; border-radius: .4rem; align-items: center;
                justify-content: center; font-size: 5rem; color: rgb(var(--c-on-primary)); background: linear-gradient(135deg, var(--color-primary), rgb(var(--c-secondary))); }
   #yt-box { text-align: center; }
+  .notice { margin: .6rem 0 .2rem; padding: .6rem .8rem; border-radius: .4rem; font-size: .9rem;
+            background: rgb(var(--c-tertiary-fixed) / 35%); border: 1px solid rgb(var(--c-tertiary)); }
+  .notice .row { flex-wrap: wrap; } .notice button { margin-top: .3rem; padding: .3rem .7rem; }
+  #app-options { margin: .2rem 0 .6rem 1.6rem; } #app-options small { display: block; margin-top: .2rem; }
   #toast { bottom: calc(var(--pbar-h, 0px) + 1rem); }  /* el aviso queda encima de la barra del reproductor */
   @media (max-width: 34rem) { .pbar-inner { grid-template-columns: 1fr; } .pb-ctrl { justify-content: center; }
                               .pb-right { justify-content: center; } .pb-right input, .pb-right span { display: none; } }
@@ -249,12 +254,14 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
       <button type="button" id="player-close" aria-label="Cerrar el reproductor">✕</button>
     </span>
   </div>
+  <div id="player-hint" class="notice" hidden></div>
   <div class="size-control">
     <label for="player-size">Tamaño</label>
     <span class="lim">Pequeño</span>
     <input type="range" id="player-size" min="0" max="100" step="1" value="100">
     <span class="lim">Grande</span>
     <output id="player-size-label" for="player-size"></output>
+    <small id="player-size-note" class="size-note"></small>
   </div>
   <div id="player-frame">
     <div id="yt-box"></div>
@@ -367,9 +374,16 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 </section>
 <div class="card" id="save-options">
   <h2>Dónde se guardan los archivos</h2>
-  <div id="folder-box" style="display:none">
-    <label class="check"><input type="radio" name="dest" value="device" checked> Descarga normal del navegador</label>
-    <label class="check"><input type="radio" name="dest" value="folder" id="dest-folder"> Una carpeta de mi equipo</label>
+  <div id="folder-box">
+    <label class="check" id="opt-app"><input type="radio" name="dest" value="app" id="dest-app">
+      <strong>Biblioteca de la app</strong> (en este navegador): las canciones se reproducen desde su archivo, sin internet</label>
+    <div id="app-options" style="display:none">
+      <label class="check"><input type="checkbox" id="app-copy"> También descargar una copia a mi equipo</label>
+      <small id="app-usage"></small>
+      <small>Los archivos se guardan dentro del navegador (no aparecen como archivos sueltos) y se borran si limpias los
+      datos del sitio. Con «⤓» en la biblioteca sacas una copia a tu equipo.</small>
+    </div>
+    <label class="check" id="opt-folder"><input type="radio" name="dest" value="folder" id="dest-folder"> Una carpeta de mi equipo</label>
     <div id="folder-options" style="display:none">
       <div class="row">
         <span id="folder-name"></span>
@@ -381,6 +395,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
       <em>Google Drive para escritorio</em>, se sube a tu Drive solo. La página solo escribe en la carpeta
       que elijas; el navegador te pedirá permiso.</small>
     </div>
+    <label class="check"><input type="radio" name="dest" value="device" id="dest-device" checked> Descarga normal del navegador</label>
+    <div id="dest-hint" class="notice" hidden></div>
     <div id="folder-msg" role="status" aria-live="polite"></div>
   </div>
   <small id="folder-unsupported" style="display:none">Elegir una carpeta solo está disponible en Chrome o
@@ -479,6 +495,19 @@ function browserSave(href) {
 const folderSupported = "showDirectoryPicker" in window && window.isSecureContext;
 let folder = null;  // FileSystemDirectoryHandle elegido (se recuerda en IndexedDB)
 
+// Biblioteca de la app: almacenamiento privado del navegador (OPFS). Funciona en cualquier navegador moderno con HTTPS,
+// sin elegir carpetas ni dar permisos, y la página siempre puede leer lo que guardó ahí.
+const appSupported = window.isSecureContext && !!(navigator.storage && navigator.storage.getDirectory);
+let appDir = null;
+
+async function getAppDir() {
+  if (!appDir) { appDir = await (await navigator.storage.getDirectory()).getDirectoryHandle("biblioteca", { create: true }); }
+  return appDir;
+}
+
+function appMode() { return appSupported && document.getElementById("dest-app").checked; }
+function selectedDest() { return appMode() ? "app" : folderMode() ? "folder" : "device"; }
+
 function openDb() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("silent-download", 1);
@@ -525,11 +554,52 @@ function folderNotice(text, isError) {
   el.className = isError ? "err" : "";
 }
 
+function fmtBytes(n) {
+  if (!Number.isFinite(n)) { return ""; }
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = n, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i > 1 ? v.toFixed(1) : String(Math.round(v))) + " " + units[i];
+}
+
+async function refreshAppUsage() {
+  const el = document.getElementById("app-usage");
+  try {
+    const est = await navigator.storage.estimate();
+    el.textContent = "Espacio usado por este sitio: " + fmtBytes(est.usage) + " de unos " + fmtBytes(est.quota) + " disponibles.";
+  } catch (e) { el.textContent = ""; }
+}
+
+let persistAsked = false;
+function requestPersistentStorage() {  // pide que el navegador no borre la biblioteca si falta espacio
+  if (persistAsked || !navigator.storage || !navigator.storage.persist) { return; }
+  persistAsked = true;
+  navigator.storage.persist().catch(() => { /* el navegador decide */ });
+}
+
+function destHint() {
+  if (!appSupported && !folderSupported) {
+    return "Para reproducir desde los archivos descargados hay que abrir la página con HTTPS (o en localhost): ahora las descargas suenan desde YouTube.";
+  }
+  if (!appMode() && !folderMode()) {
+    return "Con la descarga normal el archivo va a la carpeta de descargas del navegador y la página no puede abrirlo: esas canciones "
+      + "se reproducirán desde YouTube. Elige «Biblioteca de la app» o una carpeta para reproducirlas desde el archivo.";
+  }
+  return "";
+}
+
 async function updateFolderUi() {
-  document.getElementById("folder-box").style.display = folderSupported ? "block" : "none";
+  document.getElementById("opt-app").hidden = !appSupported;
+  document.getElementById("opt-folder").hidden = !folderSupported;
   document.getElementById("folder-unsupported").style.display = folderSupported ? "none" : "block";
+  document.getElementById("app-options").style.display = appMode() ? "block" : "none";
   document.getElementById("folder-options").style.display = folderMode() ? "block" : "none";
   document.getElementById("folder-name").textContent = folder ? "📁 " + folder.name : "Ninguna carpeta elegida";
+  const hint = destHint();
+  const hintEl = document.getElementById("dest-hint");
+  hintEl.textContent = hint;
+  hintEl.hidden = !hint;
+  if (appMode()) { refreshAppUsage(); }
   const granted = await folderReady();
   document.getElementById("folder-grant").style.display = folder && !granted ? "inline-block" : "none";
   document.getElementById("folder-forget").style.display = folder ? "inline-block" : "none";
@@ -541,7 +611,7 @@ async function pickFolder() {
     folder = await window.showDirectoryPicker({ id: "silent-download", mode: "readwrite" });
     await dbSet("folder", folder);
     folderNotice("");
-    scanFolder(false, false);  // reconoce lo que ya hubiera descargado en esa carpeta
+    scanLibrary(false, false);  // reconoce lo que ya hubiera descargado en esa carpeta
   } catch (e) {
     if (e.name !== "AbortError") { folderNotice("No se pudo elegir la carpeta: " + e.message, true); }
   }
@@ -551,7 +621,7 @@ async function pickFolder() {
 async function grantFolder() {
   try { await folder.requestPermission({ mode: "readwrite" }); } catch (e) { /* se verá en la interfaz */ }
   await updateFolderUi();
-  scanFolder(false, true);
+  scanLibrary(false, true);
 }
 
 async function forgetFolder() {
@@ -572,7 +642,7 @@ function headerFilename(cd) {
   return plain >= 0 ? cd.slice(plain + 9).split(";")[0].trim().replace(/^"|"$/g, "") : "";
 }
 
-async function uniqueName(raw) {
+async function uniqueName(raw, dir) {
   const bad = '/:*?"<>|' + String.fromCharCode(92);
   let clean = Array.from(raw || "").map((ch) => (ch.charCodeAt(0) < 32 || bad.includes(ch) ? "_" : ch)).join("");
   while (clean.startsWith(".")) { clean = clean.slice(1); }
@@ -582,25 +652,54 @@ async function uniqueName(raw) {
   const ext = dot > 0 ? clean.slice(dot) : "";
   for (let n = 0; n < 100; n++) {
     const candidate = n ? stem + " (" + n + ")" + ext : clean;  // nunca pisa un archivo existente
-    try { await folder.getFileHandle(candidate); }
+    try { await dir.getFileHandle(candidate); }
     catch (e) { if (e.name === "NotFoundError") { return candidate; } throw e; }
   }
   throw new Error("hay demasiados archivos con el mismo nombre");
 }
 
-async function saveToFolder(href) {
+async function saveToDir(dir, href) {
   const url = new URL(href, location.href);
   if (url.pathname === "/api/file") { url.searchParams.set("keep", "1"); }  // conservarlo por si falla
   const resp = await fetch(url);
   if (!resp.ok) { throw new Error("el servidor ya no tiene el archivo"); }
-  const name = await uniqueName(headerFilename(resp.headers.get("content-disposition")));
-  const handle = await folder.getFileHandle(name, { create: true });
+  const name = await uniqueName(headerFilename(resp.headers.get("content-disposition")), dir);
+  const handle = await dir.getFileHandle(name, { create: true });
   try { await resp.body.pipeTo(await handle.createWritable()); }  // se confirma al cerrar: sin archivos a medias
-  catch (e) { try { await folder.removeEntry(name); } catch (_) { /* ya no existe */ } throw e; }
+  catch (e) { try { await dir.removeEntry(name); } catch (_) { /* ya no existe */ } throw e; }
   return name;
 }
 
+// Saca una copia de un archivo guardado a la carpeta de descargas del navegador (sin volver a pedirlo al servidor).
+function exportFile(file) {
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function saveToApp(href, fileName) {
+  try {
+    const dir = await getAppDir();
+    const name = await saveToDir(dir, href);
+    recordDownload(name);
+    folderNotice("Guardado en la biblioteca de la app: " + name, false);
+    requestPersistentStorage();
+    refreshAppUsage();
+    if (document.getElementById("app-copy").checked) { exportFile(await (await dir.getFileHandle(name)).getFile()); }
+  } catch (e) {
+    folderNotice("No se pudo guardar en la biblioteca de la app (" + (e.message || e) + "): se usó la descarga normal del navegador.", true);
+    browserSave(href);
+    if (fileName) { recordDownload(fileName); }
+  }
+}
+
 async function save(href, fileName) {
+  if (appMode()) { await saveToApp(href, fileName); return; }
   if (!folderMode()) { browserSave(href); if (fileName) { recordDownload(fileName); } return; }
   if (!(await folderReady())) {
     folderNotice("Sin acceso a la carpeta elegida: se usó la descarga normal del navegador.", true);
@@ -609,7 +708,7 @@ async function save(href, fileName) {
     return;
   }
   try {
-    const name = await saveToFolder(href);
+    const name = await saveToDir(folder, href);
     folderNotice("Guardado en «" + folder.name + "»: " + name, false);
     recordDownload(name);
   } catch (e) {
@@ -1233,11 +1332,17 @@ function embedUrl(id) {
 
 function watchUrl(id) { return "https://www.youtube.com/watch?" + new URLSearchParams({ v: id }); }
 
-// ---- Tamaño del video (del mínimo que permite YouTube al ancho disponible) ----
+// ---- Tamaño del video (del mínimo permitido al ancho disponible) ----
 // <player-size>
-const PLAYER_MIN_W = 356;  // 16:9 con 200 px de alto: YouTube exige un reproductor de al menos 200×200
+const PLAYER_MIN_W = 356;  // YouTube: 16:9 con 200 px de alto (su reproductor debe verse al menos a 200×200)
 const PLAYER_MIN_H = 200;
 const PLAYER_ABS_MIN = 200;
+const PLAYER_LOCAL_MIN_W = 40;  // archivos locales: no hay regla de YouTube, así que el mínimo es 40 × 50 px
+const PLAYER_LOCAL_MIN_H = 50;
+const PLAYER_LIMITS = {
+  youtube: { minW: PLAYER_MIN_W, minH: PLAYER_MIN_H, absW: PLAYER_ABS_MIN },
+  local: { minW: PLAYER_LOCAL_MIN_W, minH: PLAYER_LOCAL_MIN_H, absW: PLAYER_LOCAL_MIN_W },
+};
 
 function clampPos(v) {
   const n = Number(v);
@@ -1245,15 +1350,19 @@ function clampPos(v) {
 }
 
 // pos 0 = el más pequeño permitido, 100 = el más grande (todo el ancho disponible).
-// Si el ancho no llega a 356 px (móviles), el mínimo baja a 200 px, lo menos que admite YouTube,
-// para que el control siga teniendo recorrido (con la altura fija en 200 px).
-function playerWidth(pos, avail) {
-  const max = Math.max(Math.floor(avail), PLAYER_ABS_MIN);
-  const min = max >= PLAYER_MIN_W ? PLAYER_MIN_W : PLAYER_ABS_MIN;
+// Si el ancho no llega al mínimo «cómodo» (móviles), el mínimo baja a `absW` para que el control tenga recorrido.
+// Sin `lim` se usan los límites de YouTube, los más estrictos.
+function playerWidth(pos, avail, lim) {
+  const L = lim || PLAYER_LIMITS.youtube;
+  const max = Math.max(Math.floor(avail), L.absW);
+  const min = max >= L.minW ? L.minW : L.absW;
   return Math.round(min + (max - min) * clampPos(pos) / 100);
 }
 
-function playerHeight(width) { return Math.max(PLAYER_MIN_H, Math.round(width * 9 / 16)); }
+function playerHeight(width, lim) {
+  const L = lim || PLAYER_LIMITS.youtube;
+  return Math.max(L.minH, Math.round(width * 9 / 16));
+}
 // </player-size>
 
 const SIZE_KEY = "sd.playerSize";
@@ -1262,21 +1371,29 @@ try { sizeInput.value = String(clampPos(localStorage.getItem(SIZE_KEY) === null 
 catch (e) { /* sin almacenamiento: tamaño máximo */ }
 
 // El tamaño se aplica a lo que esté a la vista: el reproductor de YouTube, el video local o la carátula.
+function playerLimits() { return P.engine === "local" ? PLAYER_LIMITS.local : PLAYER_LIMITS.youtube; }
+
 function applyPlayerSize() {
   const avail = document.getElementById("player-frame").clientWidth;
   const pos = clampPos(sizeInput.value);
   if (avail > 0) {  // oculto (0 px) no se puede medir: se aplicará al mostrarlo
-    const w = playerWidth(pos, avail);
-    const h = playerHeight(w);
+    const local = P.engine === "local";
+    const lim = playerLimits();
+    const w = playerWidth(pos, avail, lim);
+    const h = playerHeight(w, lim);
     document.querySelectorAll("#yt-box iframe, #local-video, #local-art").forEach((el) => {
       el.style.width = w + "px";
       el.style.height = h + "px";
     });
-    sizeInput.disabled = avail <= PLAYER_ABS_MIN;  // solo sin ningún margen entre mínimo y máximo
+    artEl.style.fontSize = Math.max(10, Math.floor(Math.min(w, h) * 0.5)) + "px";  // la carátula ♪ se encoge con el cuadro
+    sizeInput.disabled = avail <= lim.absW;  // solo sin ningún margen entre mínimo y máximo
     const text = w + " × " + h + " px"
       + (sizeInput.disabled ? " (ancho de la pantalla)" : pos === 0 ? " (mínimo)" : pos === 100 ? " (máximo)" : "");
     document.getElementById("player-size-label").textContent = text;
     sizeInput.setAttribute("aria-valuetext", text);
+    document.getElementById("player-size-note").textContent = local
+      ? "Archivo local: se puede reducir hasta " + PLAYER_LOCAL_MIN_W + " × " + PLAYER_LOCAL_MIN_H + " px."
+      : "YouTube exige mostrar su reproductor al menos a 200 × 200 px: por eso no baja de " + PLAYER_MIN_W + " × " + PLAYER_MIN_H + ".";
   }
 }
 
@@ -1387,6 +1504,9 @@ function showStage(which) {  // "yt" | "video" | "art"
 
 // ---- Dónde está cada canción: archivo local (biblioteca) o YouTube ----
 async function readLocalFile(name, gesture) {
+  if (appSupported) {  // la biblioteca de la app se lee sin permisos
+    try { return await (await (await getAppDir()).getFileHandle(name)).getFile(); } catch (e) { /* no está ahí */ }
+  }
   const linked = linkedFiles.get(name);
   if (linked) { return linked; }
   if (!folder) { return null; }
@@ -1523,17 +1643,55 @@ function updatePlayerUi(t) {
   document.getElementById("player-title").textContent = t.title;
   document.getElementById("pb-title").textContent = t.title;
   document.getElementById("player-open").href = watchUrl(t.id);
-  const done = !!libraryEntry(library, t.id);
-  const dl = document.getElementById("player-download");
-  dl.textContent = done ? "✓ Descargada" : "Descargar";
-  dl.dataset.empty = done ? "1" : "0";  // ya descargada: no hay nada que bajar
-  dl.disabled = done || busy;
+  showPlayerHint("");
+  setDownloadButton(t, true);
   document.title = "▶ " + t.title + " — Silent Download";
   document.getElementById("pb-prev").disabled = false;
   document.getElementById("pb-next").disabled = false;
   renderQueue();
   renderProgress(0, 0);
   updateMediaSession(t);
+}
+
+// Por qué una canción ya descargada suena desde YouTube: se le explica a quien escucha y se le ofrece arreglarlo.
+function showPlayerHint(kind, t) {
+  const el = document.getElementById("player-hint");
+  el.replaceChildren();
+  el.hidden = !kind;
+  if (!kind) { return; }
+  const msg = document.createElement("div");
+  msg.textContent = kind === "https"
+    ? "Esta canción está descargada, pero para abrir archivos locales la página debe abrirse con HTTPS (o en localhost). Suena desde YouTube."
+    : "Esta canción está descargada, pero la página no puede abrir su archivo (se guardó con la descarga normal del navegador o "
+      + "falta el permiso de la carpeta). Suena desde YouTube.";
+  el.append(msg);
+  if (kind === "https") { return; }
+  const row = document.createElement("div");
+  row.className = "row";
+  const add = (label, fn) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label;
+    b.addEventListener("click", fn);
+    row.append(b);
+  };
+  if (appSupported) {
+    add("Guardarla en la biblioteca de la app", () => {
+      document.getElementById("dest-app").checked = true;
+      try { localStorage.setItem("dest", "app"); } catch (e) { /* sin almacenamiento */ }
+      updateFolderUi();
+      send({ videos: [{ id: t.id, title: t.title }], mode: document.getElementById("mode").value });
+    });
+  }
+  if (folder) { add("Buscar en mi carpeta", async () => { await scanLibrary(true, false); playCurrent(true); }); }
+  el.append(row);
+}
+
+function setDownloadButton(t, readable) {
+  const done = !!libraryEntry(library, t.id) && readable;  // descargada y se puede abrir: no hay nada que bajar
+  const dl = document.getElementById("player-download");
+  dl.textContent = done ? "✓ Descargada" : "Descargar";
+  dl.dataset.empty = done ? "1" : "0";
+  dl.disabled = done || busy;
 }
 
 async function playCurrent(gesture) {
@@ -1543,8 +1701,19 @@ async function playCurrent(gesture) {
   stopEngines();
   updatePlayerUi(t);
   setSource("youtube");  // mientras se busca el archivo local
-  const loc = await locateLocal(t.id, gesture);
+  let loc = await locateLocal(t.id, gesture);
   if (token !== P.token) { return; }
+  if (!loc && gesture && folder && !P.scanned) {
+    // Primera vez en la sesión: se pide acceso a la carpeta y se reconoce lo que hubiera descargado antes.
+    P.scanned = true;
+    await scanLibrary(true, true);
+    if (token !== P.token) { return; }
+    loc = await locateLocal(t.id, gesture);
+    if (token !== P.token) { return; }
+  }
+  const entry = libraryEntry(library, t.id);
+  showPlayerHint(!loc && entry ? (appSupported || folderSupported ? "access" : "https") : "", t);
+  setDownloadButton(t, !!loc || !entry);
   if (loc) { startLocal(t, loc); } else { startYouTube(t, token); }
 }
 
@@ -1848,6 +2017,32 @@ function sourceTag(id) {
   return tag;
 }
 
+// Saca una copia del archivo de una canción descargada (de donde esté guardado) a la carpeta de descargas del navegador.
+async function exportTrack(id) {
+  const loc = await locateLocal(id, true);
+  if (!loc) { toast("La página no puede abrir el archivo de esta canción.", true); return; }
+  exportFile(loc.file);
+}
+
+// Quita una canción de la biblioteca. Si su archivo está en la biblioteca de la app, también se borra (es de la app);
+// los archivos de una carpeta del usuario nunca se tocan.
+async function removeFromLibrary(id) {
+  const entry = libraryEntry(library, id);
+  if (!entry) { return; }
+  const inApp = [];
+  if (appSupported) {
+    const dir = await getAppDir();
+    for (const f of entry.files) { try { await dir.getFileHandle(f.name); inApp.push(f.name); } catch (e) { /* no está en la app */ } }
+  }
+  if (inApp.length && !window.confirm("¿Borrar «" + entry.title + "» de la biblioteca de la app? Se eliminará el archivo guardado en este navegador.")) { return; }
+  const dir = inApp.length ? await getAppDir() : null;
+  for (const name of inApp) { try { await dir.removeEntry(name); } catch (e) { /* ya no existe */ } }
+  forgetTrack(library, id);
+  if (persistLibrary()) { renderLists(); }
+  toast(inApp.length ? "Se borró de la biblioteca de la app." : "Se quitó de la biblioteca (el archivo de tu equipo no se toca).");
+  refreshAppUsage();
+}
+
 function playShuffled(tracks) {
   if (!tracks.length) { return; }
   prefs.shuffle = true;
@@ -1947,11 +2142,11 @@ function renderListDetail(list) {
     if (virtual) {
       li.append(n, text, play,
         listButton("＋ Lista", "Añadir «" + t.title + "» a una lista", (ev) => openAddMenu(ev.currentTarget, () => [t])),
-        listButton("✕", "Olvidar «" + t.title + "» (no borra el archivo)", () => {
-          if (forgetTrack(library, t.id) && persistLibrary()) { renderLists(); }
-        }));
+        listButton("⤓", "Guardar una copia de «" + t.title + "» en mi equipo", () => exportTrack(t.id)),
+        listButton("✕", "Quitar «" + t.title + "» de la biblioteca", () => removeFromLibrary(t.id)));
     } else {
       li.append(n, text, play,
+        ...(libraryEntry(library, t.id) ? [listButton("⤓", "Guardar una copia de «" + t.title + "» en mi equipo", () => exportTrack(t.id))] : []),
         listButton("↑", "Subir «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i - 1) && persistLists()) { renderLists(); } }, i === 0),
         listButton("↓", "Bajar «" + t.title + "»", () => { if (moveTrack(lists, list.id, i, i + 1) && persistLists()) { renderLists(); } }, i === list.tracks.length - 1),
         listButton("✕", "Quitar «" + t.title + "» de la lista", () => { if (removeTrack(lists, list.id, t.id) && persistLists()) { renderLists(); } }));
@@ -2116,36 +2311,38 @@ async function folderGranted(ask) {
   } catch (e) { return false; }
 }
 
-// Reconoce en la carpeta elegida las canciones ya descargadas («Título [id].ext»), también las de antes.
-async function scanFolder(ask, quiet) {
-  if (!folder) {
-    if (!quiet) { toast("Primero elige una carpeta en «Descargas → Dónde se guardan los archivos».", true); }
-    return;
-  }
-  if (!(await folderGranted(ask))) {
-    if (!quiet) { toast("Permite el acceso a la carpeta para buscar tus descargas.", true); }
-    return;
-  }
+async function collectDownloads(dir) {
   const found = [];
-  try {
-    for await (const [name, handle] of folder.entries()) {
-      const parsed = handle.kind === "file" ? parseDownloadName(name) : null;
-      if (!parsed) { continue; }
-      let at = Date.now();
-      try { at = (await handle.getFile()).lastModified; } catch (e) { /* se usa la hora actual */ }
-      found.push(Object.assign(parsed, { at }));
-    }
-  } catch (e) {
-    if (!quiet) { toast("No se pudo leer la carpeta.", true); }
-    return;
+  for await (const [name, handle] of dir.entries()) {
+    const parsed = handle.kind === "file" ? parseDownloadName(name) : null;
+    if (!parsed) { continue; }
+    let at = Date.now();
+    try { at = (await handle.getFile()).lastModified; } catch (e) { /* se usa la hora actual */ }
+    found.push(Object.assign(parsed, { at }));
+  }
+  return found;
+}
+
+// Reconoce las canciones ya descargadas («Título [id].ext») en la biblioteca de la app y en la carpeta elegida,
+// también las de antes. Devuelve { found, folderReadable }.
+async function scanLibrary(ask, quiet) {
+  const found = [];
+  if (appSupported) {
+    try { found.push(...(await collectDownloads(await getAppDir()))); } catch (e) { /* sin biblioteca de la app */ }
+  }
+  let folderReadable = false;
+  if (folder && (await folderGranted(ask))) {
+    try { found.push(...(await collectDownloads(folder))); folderReadable = true; } catch (e) { /* carpeta ilegible */ }
   }
   const r = upsertFiles(library, found, Date.now());
   if ((r.added || r.updated) && persistLibrary()) { renderLists(); }
   if (!quiet) {
-    toast(found.length
-      ? "Carpeta revisada: " + found.length + " archivos reconocidos (" + r.added + " canciones nuevas)."
-      : "No se encontraron descargas de esta app en la carpeta.", !found.length);
+    if (found.length) { toast("Biblioteca actualizada: " + found.length + " archivos reconocidos (" + r.added + " canciones nuevas)."); }
+    else if (!appSupported && !folder) { toast("Elige una carpeta en «Descargas → Dónde se guardan los archivos».", true); }
+    else if (folder && !folderReadable) { toast("Permite el acceso a la carpeta para buscar tus descargas.", true); }
+    else { toast("No se encontraron descargas de esta app.", true); }
   }
+  return { found: found.length, folderReadable };
 }
 
 // Navegadores sin acceso permanente a carpetas: se vincula en solo lectura hasta cerrar la página.
@@ -2161,8 +2358,8 @@ document.getElementById("lib-link").addEventListener("change", (ev) => {
   if ((r.added || r.updated) && persistLibrary()) { renderLists(); }
   toast(found.length ? found.length + " archivos vinculados (" + r.added + " canciones nuevas)." : "No se encontraron descargas de esta app en esa carpeta.", !found.length);
 });
-document.getElementById("lib-scan").addEventListener("click", () => scanFolder(true, false));
-document.getElementById("lib-scan").hidden = !folderSupported;
+document.getElementById("lib-scan").addEventListener("click", () => scanLibrary(true, false));
+document.getElementById("lib-scan").hidden = !folderSupported && !appSupported;
 document.getElementById("lib-link-btn").hidden = folderSupported;
 renderLists();
 
@@ -2234,17 +2431,22 @@ showTab(location.hash.slice(1));
 syncTabbarHeight();
 
 async function initFolder() {
-  if (folderSupported) {
-    try { document.getElementById("dest-folder").checked = localStorage.getItem("dest") === "folder"; }
-    catch (e) { /* sin almacenamiento: descarga normal */ }
-    folder = (await dbGet("folder")) || null;
-  }
+  let saved = null;
+  try { saved = localStorage.getItem("dest"); } catch (e) { /* sin almacenamiento */ }
+  if (folderSupported) { folder = (await dbGet("folder")) || null; }
+  // Sin elección previa, lo mejor es la biblioteca de la app: es lo único que la página siempre puede volver a leer.
+  const wanted = saved || "app";
+  const dest = wanted === "app" && appSupported ? "app"
+    : wanted === "folder" && folderSupported ? "folder"
+    : !saved && appSupported ? "app" : "device";
+  document.getElementById("dest-" + dest).checked = true;
   await updateFolderUi();
-  scanFolder(false, true);  // al abrir: si ya hay permiso, se actualiza la biblioteca sin avisos
+  // al abrir: se actualiza la biblioteca con lo que ya haya guardado (sin avisos; la carpeta solo si ya hay permiso)
+  scanLibrary(false, true).then((r) => { if (r.folderReadable) { P.scanned = true; } });
 }
 
 document.querySelectorAll("input[name=dest]").forEach((r) => r.addEventListener("change", () => {
-  try { localStorage.setItem("dest", folderMode() ? "folder" : "device"); } catch (e) { /* sin almacenamiento */ }
+  try { localStorage.setItem("dest", selectedDest()); } catch (e) { /* sin almacenamiento */ }
   updateFolderUi();
 }));
 document.getElementById("folder-pick").addEventListener("click", pickFolder);

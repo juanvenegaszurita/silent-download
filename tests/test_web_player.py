@@ -50,4 +50,15 @@ def test_player_has_size_control_between_youtube_limits():
     assert "min-width: 200px; min-height: 200px" in html
     assert "PLAYER_MIN_W = 356" in html and "PLAYER_MIN_H = 200" in html
     # el control solo se desactiva si no hay ningún recorrido (no en móviles, donde sí hay)
-    assert "sizeInput.disabled = avail <= PLAYER_ABS_MIN" in html
+    assert "sizeInput.disabled = avail <= lim.absW" in html
+
+
+def test_local_files_can_shrink_to_40_by_50_but_youtube_keeps_its_minimum():
+    html = TestClient(web.create_app()).get("/").text
+    assert "PLAYER_LOCAL_MIN_W = 40" in html and "PLAYER_LOCAL_MIN_H = 50" in html
+    # CSS: el video local y la carátula bajan a 40×50; el iframe de YouTube sigue en 200×200
+    assert "#local-video {" in html and "min-width: 40px; min-height: 50px" in html
+    assert "min-width: 200px; min-height: 200px" in html  # iframe de YouTube
+    # los límites dependen de qué motor suena; sin motor se usan los de YouTube, los más estrictos
+    assert 'P.engine === "local" ? PLAYER_LIMITS.local : PLAYER_LIMITS.youtube' in html
+    assert 'id="player-size-note"' in html and "YouTube exige mostrar su reproductor" in html

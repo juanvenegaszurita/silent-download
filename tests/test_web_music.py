@@ -42,7 +42,7 @@ def test_every_finished_download_is_recorded_in_the_library():
 def test_local_file_is_preferred_and_youtube_is_the_fallback():
     html = page()
     start = html.index("async function playCurrent")
-    body = html[start:start + 700]
+    body = html[start:html.index("function playTracks")]
     assert body.index("locateLocal(") < body.index("startYouTube(")  # primero el archivo local
     assert "if (loc) { startLocal(t, loc); } else { startYouTube(t, token); }" in html
     assert "pickFiles(entry, \"audio\")" in html  # en un reproductor de música se prefiere el audio
