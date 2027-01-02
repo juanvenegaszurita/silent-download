@@ -9,6 +9,7 @@ navegador de quien los pidió (se guardan en su equipo). No tiene autenticación
   disponibles hasta que se inicia otra descarga.
 """
 
+import json
 import logging
 import math
 import os
@@ -20,7 +21,7 @@ import time
 import zipfile
 from collections import OrderedDict
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -29,7 +30,8 @@ from starlette.background import BackgroundTask
 
 from silent_download import downloader
 from silent_download.errors import InvalidURLError, SilentDownloadError
-from silent_download import pwa
+from silent_download import accounts, pwa
+from silent_download.accounts import AccountError, User
 from silent_download.limits import Scheduler, SlidingWindowLimiter, Ticket
 from silent_download.theme import THEME_CSS
 from silent_download.validators import validate_playlist_url, validate_url
@@ -58,6 +60,26 @@ SESSION_COOKIE = "sd_session"
 # Recursos estáticos y de la PWA: no crean sesión ni cookie (el service worker y los iconos se piden sin ella)
 NO_SESSION_PATHS = {"/health", "/theme.css", "/manifest.webmanifest", "/sw.js", "/favicon.ico", "/api/version"}
 NO_SESSION_PREFIXES = ("/icons/",)
+
+# Login y cuentas (ver accounts.py). Sin SILENT_DOWNLOAD_AUTH=off, el login es obligatorio.
+ENV_MASTER_EMAIL = "SILENT_DOWNLOAD_MASTER_EMAIL"
+ENV_MASTER_PASSWORD = "SILENT_DOWNLOAD_MASTER_PASSWORD"
+ENV_AUTH = "SILENT_DOWNLOAD_AUTH"
+ENV_DB = "SILENT_DOWNLOAD_DB"
+AUTH_COOKIE = "sd_auth"
+AUTH_PUBLIC_PATHS = {"/", "/api/auth/login"}  # lo único que se sirve sin haber iniciado sesión (aparte de lo estático)
+LOGIN_IP_MAX = 20  # intentos de login por IP y ventana
+LOGIN_EMAIL_MAX = 5  # intentos de login por email y ventana (frena adivinar una contraseña)
+LOGIN_WINDOW = 300
+NO_POST_LIMIT_PREFIXES = ("/api/auth/", "/api/admin/", "/api/lists")  # el límite de POST es para las descargas
+
+
+def auth_enabled() -> bool:
+    return os.environ.get(ENV_AUTH, "").strip().lower() not in ("off", "0", "false", "no")
+
+
+def default_db_path() -> Path:
+    return Path(os.environ.get(ENV_DB) or Path.home() / ".silent-download" / "silent-download.db")
 
 GENERIC_ERROR = "Error inesperado durante la descarga. Revisa los registros del servidor."
 
@@ -103,6 +125,16 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
                    align-items: center; justify-content: space-between; flex-wrap: wrap;
                    background: rgb(var(--c-primary-fixed, var(--c-tertiary-fixed)) / 35%); border: 1px solid rgb(var(--c-primary, var(--c-tertiary))); }
   #update-banner button { margin: 0; padding: .3rem .8rem; }
+  #account-btn { margin: 0; padding: .35rem .8rem; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  dialog { border: 1px solid var(--color-border); border-radius: .8rem; background: var(--color-bg); color: var(--color-text);
+           width: min(30rem, calc(100vw - 2rem)); padding: 1rem 1.2rem; }
+  dialog::backdrop { background: rgb(0 0 0 / 45%); }
+  dialog h3 { margin: 0 0 .3rem; } dialog form { display: grid; gap: .5rem; margin: .8rem 0; }
+  dialog input { padding: .5rem .6rem; }
+  dialog ul { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .3rem; }
+  dialog li { display: flex; gap: .4rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  dialog .muted { color: var(--color-text-muted); font-size: .9rem; margin: .2rem 0; }
+  dialog [role=status] { min-height: 1.2rem; font-size: .9rem; } dialog [role=status].err { color: #b3261e; }
   @media (display-mode: standalone) { body { padding-top: max(1rem, env(safe-area-inset-top)); } }
   #pbar { padding-bottom: env(safe-area-inset-bottom); }
   header.top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .25rem 0 .75rem; }
@@ -254,6 +286,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
   <h1>Silent Download</h1>
   <span class="hdr-actions">
     <button type="button" id="install-btn" hidden title="Instalar la aplicación">📲 Instalar</button>
+    <button type="button" id="account-btn" hidden title="Mi cuenta">👤 <span id="account-name"></span></button>
     <button type="button" id="theme-toggle" aria-label="Cambiar tema"></button>
   </span>
 </header>
@@ -365,6 +398,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
       <button type="button" id="list-back">← Mis listas</button>
       <span>
         <strong id="list-title"></strong>
+        <button type="button" id="list-share" hidden>👥 Compartir</button>
+        <button type="button" id="list-copy" hidden>＋ Guardar una copia en mis listas</button>
         <button type="button" id="list-rename">✎ Renombrar</button>
         <button type="button" id="list-delete">🗑 Eliminar</button>
       </span>
@@ -379,7 +414,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
       <button type="button" id="list-play-shuffle" class="primary">🔀 Aleatorio</button>
       <button type="button" id="list-download" class="needs-idle">Descargar</button>
     </div>
-    <small>La lista suena seguida, sin detenerse, hasta el final: desde el archivo descargado si lo tienes y, si no, desde YouTube. Se guarda en este navegador.</small>
+    <small id="list-note">La lista suena seguida, sin detenerse, hasta el final: desde el archivo descargado si lo tienes y, si no, desde YouTube. Se guarda en este navegador.</small>
     <ul id="list-tracks"></ul>
   </div>
 </section>
@@ -444,6 +479,46 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 </main>
 <div id="add-menu" role="dialog" aria-label="Añadir a una lista" style="display:none"></div>
 <div id="toast" role="status" aria-live="polite" style="display:none"></div>
+<dialog id="account-dialog" aria-labelledby="account-title">
+  <h3 id="account-title">Mi cuenta</h3>
+  <p id="account-email" class="muted"></p>
+  <form id="pw-form" autocomplete="off">
+    <strong>Cambiar mi contraseña</strong>
+    <input type="password" id="pw-current" placeholder="Contraseña actual" autocomplete="current-password" maxlength="200" required>
+    <input type="password" id="pw-new" placeholder="Contraseña nueva (mínimo 8 caracteres)" autocomplete="new-password" maxlength="200" required minlength="8">
+    <button type="submit">Cambiar contraseña</button>
+    <div id="pw-msg" role="status"></div>
+  </form>
+  <p id="master-note" class="muted" hidden>Tu contraseña de master se define en la variable de entorno <code>SILENT_DOWNLOAD_MASTER_PASSWORD</code>.</p>
+  <section id="admin-section" hidden>
+    <strong>Usuarios</strong>
+    <ul id="admin-users"></ul>
+    <form id="admin-reset" hidden autocomplete="off">
+      <label>Nueva contraseña para <b id="admin-reset-who"></b>
+        <input type="password" id="admin-reset-pw" autocomplete="new-password" maxlength="200" required minlength="8"></label>
+      <button type="submit">Aplicar</button> <button type="button" id="admin-reset-cancel">Cancelar</button>
+    </form>
+    <form id="admin-create" autocomplete="off">
+      <strong>Crear usuario</strong>
+      <input type="email" id="admin-email" placeholder="email@ejemplo.com" maxlength="254" autocomplete="off" required>
+      <input type="password" id="admin-pw" placeholder="Contraseña inicial (mínimo 8)" maxlength="200" autocomplete="new-password" required minlength="8">
+      <button type="submit">Crear usuario</button>
+    </form>
+    <div id="admin-msg" role="status"></div>
+  </section>
+  <div class="row"><button type="button" id="logout-btn">Cerrar sesión</button> <button type="button" id="account-close">Cerrar</button></div>
+</dialog>
+<dialog id="share-dialog" aria-labelledby="share-title">
+  <h3 id="share-title">Compartir lista</h3>
+  <p class="muted">Quien tenga ese email (con cuenta aquí) verá la lista en «Compartidas conmigo», solo para escucharla. Tus demás listas y descargas siguen siendo solo tuyas.</p>
+  <form id="share-form" class="row" autocomplete="off">
+    <input type="email" id="share-email" placeholder="email@ejemplo.com" maxlength="254" required aria-label="Email con el que compartir">
+    <button type="submit" class="primary">Compartir</button>
+  </form>
+  <div id="share-msg" role="status"></div>
+  <ul id="share-list"></ul>
+  <div class="row"><button type="button" id="share-close">Cerrar</button></div>
+</dialog>
 <aside id="queue-panel" aria-label="Cola de reproducción" hidden>
   <div class="qhead"><strong>Cola</strong> <span id="queue-count"></span><button type="button" id="queue-close" aria-label="Cerrar la cola">✕</button></div>
   <ol id="queue-list"></ol>
@@ -475,6 +550,25 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 <p class="legal">Usa la herramienta solo con contenido propio o que tengas derecho a descargar,
 y respeta los términos de servicio de YouTube. Los archivos se guardan en tu equipo (en la carpeta de descargas o en la que elijas).</p>
 <script>
+// Usuario con sesión iniciada (lo pone el servidor). Con login, todo lo que se guarda en el navegador lleva su id:
+// dos personas que usan el mismo navegador no ven lo de la otra.
+const ME = @@ME@@;
+const UP = ME.auth ? "u" + ME.id + "." : "";
+const ustore = {
+  getItem(k) { return localStorage.getItem(UP + k); },
+  setItem(k, v) { localStorage.setItem(UP + k, v); },
+};
+const APP_DIR = "biblioteca" + (ME.auth ? "-u" + ME.id : "");
+const FOLDER_KEY = "folder" + (ME.auth ? ":u" + ME.id : "");
+// Si la sesión caduca o se cierra en otro lado, cualquier llamada a la API devuelve 401: se vuelve al login.
+const realFetch = window.fetch.bind(window);
+window.fetch = async (input, init) => {
+  const resp = await realFetch(input, init);
+  const url = typeof input === "string" ? input : (input && input.url) || "";
+  if (resp.status === 401 && ME.auth && url.indexOf("/api/") !== -1 && url.indexOf("/api/auth/login") === -1) { location.reload(); }
+  return resp;
+};
+
 const form = document.getElementById("form");
 const box = document.getElementById("status");
 const submit = document.getElementById("submit");
@@ -543,7 +637,7 @@ const appSupported = window.isSecureContext && !!(navigator.storage && navigator
 // No se guarda el puntero a la carpeta: si desaparece (p. ej. se limpian los datos del sitio con la página abierta),
 // un puntero viejo seguiría escribiendo en una carpeta muerta. Pedirla cada vez es barato y se repara sola.
 async function getAppDir() {
-  return (await navigator.storage.getDirectory()).getDirectoryHandle("biblioteca", { create: true });
+  return (await navigator.storage.getDirectory()).getDirectoryHandle(APP_DIR, { create: true });
 }
 
 function appMode() { return appSupported && document.getElementById("dest-app").checked; }
@@ -650,7 +744,7 @@ async function updateFolderUi() {
 async function pickFolder() {
   try {
     folder = await window.showDirectoryPicker({ id: "silent-download", mode: "readwrite" });
-    await dbSet("folder", folder);
+    await dbSet(FOLDER_KEY, folder);
     folderNotice("");
     scanLibrary(false, false);  // reconoce lo que ya hubiera descargado en esa carpeta
   } catch (e) {
@@ -667,7 +761,7 @@ async function grantFolder() {
 
 async function forgetFolder() {
   folder = null;
-  await dbSet("folder", undefined);
+  await dbSet(FOLDER_KEY, undefined);
   folderNotice("");
   await updateFolderUi();
 }
@@ -1218,6 +1312,42 @@ function moveTrack(lists, id, from, to) {
 }
 // </lists-data>
 
+// <lists-sync>
+// Qué enviar al servidor (solo lo que cambió) y cómo leer las listas que me compartieron. Lógica pura, probada con Node.
+function listState(l) { return JSON.stringify({ name: l.name, tracks: l.tracks }); }
+
+function listsSnapshot(all) {
+  const m = {};
+  for (const l of all) { m[l.id] = listState(l); }
+  return m;
+}
+
+function diffLists(all, snap) {
+  const puts = [];
+  const deletes = [];
+  for (const l of all) { if (snap[l.id] !== listState(l)) { puts.push(l); } }
+  const ids = new Set(all.map((l) => l.id));
+  for (const id of Object.keys(snap)) { if (!ids.has(id)) { deletes.push(id); } }
+  return { puts, deletes };
+}
+
+function sharedView(raw) {  // ids propios («shared:dueño:id») para que no choquen con los de mis listas
+  const out = [];
+  for (const l of Array.isArray(raw) ? raw : []) {
+    const name = cleanName(l && l.name);
+    if (!name || typeof l.id !== "string" || typeof l.owner !== "string") { continue; }
+    const seen = new Set();
+    const tracks = [];
+    for (const t of Array.isArray(l.tracks) ? l.tracks : []) {
+      const c = cleanTrack(t);
+      if (c && !seen.has(c.id) && tracks.length < MAX_TRACKS) { seen.add(c.id); tracks.push(c); }
+    }
+    out.push({ id: "shared:" + l.owner + ":" + l.id, name, tracks, owner: l.owner, shared: true });
+  }
+  return out;
+}
+// </lists-sync>
+
 // ---- Biblioteca de descargas y cola de reproducción: datos (sin DOM) ----
 // Las descargas se reconocen por el nombre que pone yt-dlp: «Título [id].ext». Así se puede
 // reconstruir la biblioteca escaneando una carpeta, incluso con archivos bajados fuera de la app.
@@ -1436,7 +1566,7 @@ function playerHeight(width, lim) {
 
 const SIZE_KEY = "sd.playerSize";
 const sizeInput = document.getElementById("player-size");
-try { sizeInput.value = String(clampPos(localStorage.getItem(SIZE_KEY) === null ? 100 : localStorage.getItem(SIZE_KEY))); }
+try { sizeInput.value = String(clampPos(ustore.getItem(SIZE_KEY) === null ? 100 : ustore.getItem(SIZE_KEY))); }
 catch (e) { /* sin almacenamiento: tamaño máximo */ }
 
 // El tamaño se aplica a lo que esté a la vista: el reproductor de YouTube, el video local o la carátula.
@@ -1467,16 +1597,16 @@ function applyPlayerSize() {
 }
 
 sizeInput.addEventListener("input", () => {
-  try { localStorage.setItem(SIZE_KEY, String(clampPos(sizeInput.value))); } catch (e) { /* sin almacenamiento */ }
+  try { ustore.setItem(SIZE_KEY, String(clampPos(sizeInput.value))); } catch (e) { /* sin almacenamiento */ }
   applyPlayerSize();
 });
 window.addEventListener("resize", applyPlayerSize);  // el «máximo» sigue al ancho de la ventana
 
 // Preferencias del reproductor (se recuerdan en el navegador).
 function pref(key, fallback) {
-  try { const v = localStorage.getItem("sd." + key); return v === null ? fallback : v; } catch (e) { return fallback; }
+  try { const v = ustore.getItem("sd." + key); return v === null ? fallback : v; } catch (e) { return fallback; }
 }
-function setPref(key, value) { try { localStorage.setItem("sd." + key, String(value)); } catch (e) { /* sin almacenamiento */ } }
+function setPref(key, value) { try { ustore.setItem("sd." + key, String(value)); } catch (e) { /* sin almacenamiento */ } }
 const prefs = {
   shuffle: pref("shuffle", "0") === "1",
   repeat: ["off", "all", "one"].includes(pref("repeat", "off")) ? pref("repeat", "off") : "off",
@@ -1576,10 +1706,10 @@ function clampSeek(t, delta, dur) {
 // </player-keys>
 prefs.speed = parseSpeed(pref("speed", "1"));
 let resumeStore = {};
-try { resumeStore = resumeParse(localStorage.getItem("sd.resume")); } catch (e) { /* sin almacenamiento */ }
+try { resumeStore = resumeParse(ustore.getItem("sd.resume")); } catch (e) { /* sin almacenamiento */ }
 let lastResumeSave = 0;
 
-function persistResume() { try { localStorage.setItem("sd.resume", JSON.stringify(resumeStore)); } catch (e) { /* sin almacenamiento */ } }
+function persistResume() { try { ustore.setItem("sd.resume", JSON.stringify(resumeStore)); } catch (e) { /* sin almacenamiento */ } }
 
 function noteProgress(cur, dur) {  // cada pocos segundos recuerda dónde va la canción
   const t = currentTrack();
@@ -1862,7 +1992,7 @@ function showPlayerHint(kind, t) {
   if (appSupported) {
     add("Guardarla en la biblioteca de la app", () => {
       document.getElementById("dest-app").checked = true;
-      try { localStorage.setItem("dest", "app"); } catch (e) { /* sin almacenamiento */ }
+      try { ustore.setItem("dest", "app"); } catch (e) { /* sin almacenamiento */ }
       updateFolderUi();
       send({ videos: [{ id: t.id, title: t.title }], mode: document.getElementById("mode").value });
     });
@@ -2265,9 +2395,15 @@ const memoryStore = {
   getItem(k) { return k in this.data ? this.data[k] : null; },
   setItem(k, v) { this.data[k] = v; },
 };
-function listStore() { try { return window.localStorage; } catch (e) { return memoryStore; } }
-let lists = loadLists(listStore());
+function listStore() {
+  let base;
+  try { base = window.localStorage; } catch (e) { base = memoryStore; }
+  return ME.auth ? { getItem: (k) => base.getItem(UP + k), setItem: (k, v) => base.setItem(UP + k, v) } : base;
+}
+let lists = loadLists(listStore());  // con login es una copia local: la fuente de verdad es el servidor
 let library = loadLibrary(listStore());
+let sharedLists = [];  // listas que otros compartieron conmigo (solo lectura)
+let syncedSnap = {};  // lo último que el servidor tiene de mis listas, para enviar solo lo que cambió
 let openListId = null;
 let toastTimer = null;
 let menuAnchor = null;
@@ -2288,7 +2424,7 @@ function listsMsg(text, isError) {
 }
 
 function persistLists() {
-  if (saveLists(listStore(), lists)) { return true; }
+  if (saveLists(listStore(), lists)) { syncLists(); return true; }
   toast("No se pudieron guardar las listas (almacenamiento lleno o bloqueado).", true);
   return false;
 }
@@ -2304,7 +2440,7 @@ function downloadsTracks() {
 // Lista abierta en la biblioteca; «Descargas» no se guarda: se calcula en cada momento.
 function openList() {
   if (openListId === DOWNLOADS_ID) { return { id: DOWNLOADS_ID, name: "Descargas", tracks: downloadsTracks(), virtual: true }; }
-  return lists.find((l) => l.id === openListId) || null;
+  return lists.find((l) => l.id === openListId) || sharedLists.find((l) => l.id === openListId) || null;
 }
 
 function persistLibrary() {
@@ -2398,6 +2534,28 @@ function renderListsIndex() {
       listButton("🔀", "Reproducir en orden aleatorio la lista " + l.name, () => playShuffled(l.tracks), empty));
     ul.append(li);
   });
+  if (sharedLists.length) {
+    const head = document.createElement("li");
+    head.className = "hint";
+    head.textContent = "Compartidas conmigo (solo para escuchar)";
+    ul.append(head);
+    for (const l of sharedLists) {
+      const li = document.createElement("li");
+      const t = document.createElement("span");
+      t.className = "t";
+      t.textContent = "👥 " + l.name;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = countLabel(l.tracks.length) + " · de " + l.owner;
+      t.append(meta);
+      const empty = l.tracks.length === 0;
+      li.append(t,
+        listButton("Abrir", "Abrir la lista " + l.name, () => { openListId = l.id; listsMsg(""); renderLists(); }),
+        listButton("▶", "Reproducir la lista " + l.name, () => playTracks(l.tracks, 0), empty),
+        listButton("🔀", "Reproducir en orden aleatorio la lista " + l.name, () => playShuffled(l.tracks), empty));
+      ul.append(li);
+    }
+  }
   if (!lists.length) {
     const li = document.createElement("li");
     li.className = "hint";
@@ -2409,10 +2567,17 @@ function renderListsIndex() {
 
 function renderListDetail(list) {
   const virtual = !!list.virtual;
-  document.getElementById("list-title").textContent = (virtual ? "⬇ " : "") + list.name + " · " + countLabel(list.tracks.length);
+  const foreign = !!list.shared;  // me la compartieron: solo lectura
+  document.getElementById("list-title").textContent = (virtual ? "⬇ " : foreign ? "👥 " : "") + list.name + " · " + countLabel(list.tracks.length);
   document.getElementById("list-rename-form").style.display = "none";
-  document.getElementById("list-rename").hidden = virtual;
-  document.getElementById("list-delete").hidden = virtual;
+  document.getElementById("list-rename").hidden = virtual || foreign;
+  document.getElementById("list-delete").hidden = virtual || foreign;
+  document.getElementById("list-share").hidden = virtual || foreign || !ME.auth;
+  document.getElementById("list-copy").hidden = !foreign;
+  document.getElementById("list-note").textContent = foreign
+    ? "Lista de " + list.owner + ": puedes escucharla y guardar una copia en tus listas, pero no cambiarla."
+    : "La lista suena seguida, sin detenerse, hasta el final: desde el archivo descargado si lo tienes y, si no, desde YouTube. "
+      + (ME.auth ? "Se guarda en tu cuenta." : "Se guarda en este navegador.");
   const empty = list.tracks.length === 0;
   document.getElementById("list-play-video").disabled = empty;
   document.getElementById("list-play-shuffle").disabled = empty;
@@ -2444,7 +2609,10 @@ function renderListDetail(list) {
     meta.append(sourceTag(t.id));
     text.append(meta);
     const play = listButton("▶", "Reproducir desde «" + t.title + "» y seguir con el resto", () => playTracks(list.tracks, i));
-    if (virtual) {
+    if (foreign) {
+      li.append(n, text, play,
+        listButton("＋ Lista", "Añadir «" + t.title + "» a una de mis listas", (ev) => openAddMenu(ev.currentTarget, () => [t])));
+    } else if (virtual) {
       li.append(n, text, play,
         listButton("＋ Lista", "Añadir «" + t.title + "» a una lista", (ev) => openAddMenu(ev.currentTarget, () => [t])),
         listButton("⤓", "Guardar una copia de «" + t.title + "» en mi equipo", () => exportTrack(t.id)),
@@ -2595,8 +2763,8 @@ document.getElementById("player-add").addEventListener("click", (ev) => {
   if (t) { openAddMenu(ev.currentTarget, () => [t]); }
 });
 window.addEventListener("storage", (ev) => {  // otra pestaña cambió las listas
-  if (ev.key === LISTS_KEY) { lists = loadLists(listStore()); renderLists(); }
-  if (ev.key === LIB_KEY) { library = loadLibrary(listStore()); renderLists(); }
+  if (ev.key === UP + LISTS_KEY) { lists = loadLists(listStore()); renderLists(); }
+  if (ev.key === UP + LIB_KEY) { library = loadLibrary(listStore()); renderLists(); }
 });
 // Una descarga terminada entra en la biblioteca: aparece en «Descargas» (si no está en una lista) y, de ahí
 // en adelante, suena desde su archivo en lugar de YouTube.
@@ -2737,8 +2905,8 @@ syncTabbarHeight();
 
 async function initFolder() {
   let saved = null;
-  try { saved = localStorage.getItem("dest"); } catch (e) { /* sin almacenamiento */ }
-  if (folderSupported) { folder = (await dbGet("folder")) || null; }
+  try { saved = ustore.getItem("dest"); } catch (e) { /* sin almacenamiento */ }
+  if (folderSupported) { folder = (await dbGet(FOLDER_KEY)) || null; }
   // Sin elección previa, lo mejor es la biblioteca de la app: es lo único que la página siempre puede volver a leer.
   const wanted = saved || "app";
   const dest = wanted === "app" && appSupported ? "app"
@@ -2751,7 +2919,7 @@ async function initFolder() {
 }
 
 document.querySelectorAll("input[name=dest]").forEach((r) => r.addEventListener("change", () => {
-  try { localStorage.setItem("dest", selectedDest()); } catch (e) { /* sin almacenamiento */ }
+  try { ustore.setItem("dest", selectedDest()); } catch (e) { /* sin almacenamiento */ }
   updateFolderUi();
 }));
 document.getElementById("folder-pick").addEventListener("click", pickFolder);
@@ -2858,8 +3026,364 @@ installBtn.addEventListener("click", async () => {
 });
 updateInstallButton();
 
+// ---- Cuenta: sesión, sincronización de listas, compartir y administración ----
+async function apiJson(method, url, body) {
+  const resp = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = null;
+  try { data = await resp.json(); } catch (e) { /* sin cuerpo */ }
+  if (!resp.ok) {
+    const err = new Error((data && data.detail) || "Error " + resp.status);
+    err.status = resp.status;
+    throw err;
+  }
+  return data;
+}
+
+function saveSnap() { try { ustore.setItem("lists.synced", JSON.stringify(syncedSnap)); } catch (e) { /* sin almacenamiento */ } }
+function loadSnap() {
+  try {
+    const raw = JSON.parse(ustore.getItem("lists.synced"));
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch (e) { return {}; }
+}
+
+let syncRun = null, syncDirty = false, syncRetry = null;
+// Envía al servidor solo lo que cambió. Devuelve una promesa con true si todo quedó guardado.
+function syncLists() {
+  if (!ME.auth) { return Promise.resolve(true); }
+  if (syncRun) { syncDirty = true; return syncRun; }
+  syncRun = (async () => {
+    await null;  // imprescindible: si no hay nada que enviar, el bloque terminaría antes de asignarse `syncRun` y quedaría bloqueado
+    try {
+      do {
+        syncDirty = false;
+        const { puts, deletes } = diffLists(lists, syncedSnap);
+        for (const l of puts) {
+          const state = listState(l);
+          await apiJson("PUT", "/api/lists/" + encodeURIComponent(l.id), { name: l.name, tracks: l.tracks });
+          syncedSnap[l.id] = state;
+        }
+        for (const id of deletes) {
+          await apiJson("DELETE", "/api/lists/" + encodeURIComponent(id));
+          delete syncedSnap[id];
+        }
+        saveSnap();
+      } while (syncDirty);
+      clearTimeout(syncRetry);
+      return true;
+    } catch (e) {
+      saveSnap();
+      toast("No se pudieron guardar tus listas en la cuenta: " + e.message + (e.status ? "" : " Se reintentará."), true);
+      if (!e.status) { clearTimeout(syncRetry); syncRetry = setTimeout(syncLists, 15000); }  // sin red: se reintenta sola
+      return false;
+    } finally { syncRun = null; }
+  })();
+  return syncRun;
+}
+
+// Baja mis listas y las que me compartieron. Antes envía lo pendiente, para no pisar cambios hechos sin conexión.
+async function refreshLists() {
+  if (!ME.auth) { return; }
+  try {
+    if (!(await syncLists())) { return; }
+    const data = await apiJson("GET", "/api/lists");
+    if (syncRun || diffLists(lists, syncedSnap).puts.length || diffLists(lists, syncedSnap).deletes.length) { return; }  // cambió algo mientras tanto
+    lists = loadLists({ getItem: () => JSON.stringify(data.owned) });
+    syncedSnap = listsSnapshot(lists);
+    saveSnap();
+    saveLists(listStore(), lists);
+    sharedLists = sharedView(data.shared);
+    renderLists();
+  } catch (e) { /* sin conexión: se siguen usando las copias locales */ }
+}
+
+// Datos de antes del login (guardados sin usuario en este navegador): el primero que entra decide si los adopta.
+async function importLegacy() {
+  if (!ME.auth) { return; }
+  try {
+    if (localStorage.getItem("sd.legacyHandled")) { return; }
+    const oldLists = loadLists({ getItem: () => localStorage.getItem(LISTS_KEY) });
+    const oldLib = loadLibrary({ getItem: () => localStorage.getItem(LIB_KEY) });
+    if (!oldLists.length && !oldLib.length) { localStorage.setItem("sd.legacyHandled", "1"); return; }
+    const ok = window.confirm("Se encontraron " + oldLists.length + " listas y " + oldLib.length + " descargas guardadas en este navegador "
+      + "de antes del login. ¿Quieres pasarlas a la cuenta " + ME.email + "? (Si otra persona usa este navegador, di que no.)");
+    localStorage.setItem("sd.legacyHandled", "1");
+    if (!ok) { return; }
+    for (const l of oldLists) { if (!lists.some((x) => x.id === l.id || x.name.toLowerCase() === l.name.toLowerCase()) && lists.length < MAX_LISTS) { lists.push(l); } }
+    if (!library.length) { library = oldLib; }
+    saveLists(listStore(), lists);
+    saveLibrary(listStore(), library);
+    localStorage.removeItem(LISTS_KEY);
+    localStorage.removeItem(LIB_KEY);
+    await copyLegacyAppFiles();
+    toast("Listas y descargas de este navegador pasadas a tu cuenta.");
+  } catch (e) { /* si algo falla, lo antiguo queda donde estaba */ }
+}
+
+async function copyLegacyAppFiles() {
+  if (!appSupported) { return; }
+  const root = await navigator.storage.getDirectory();
+  let oldDir = null;
+  try { oldDir = await root.getDirectoryHandle("biblioteca"); } catch (e) { return; }  // no había biblioteca de antes
+  const newDir = await getAppDir();
+  for await (const [name, handle] of oldDir.entries()) {
+    if (handle.kind !== "file") { continue; }
+    const file = await handle.getFile();
+    const out = await (await newDir.getFileHandle(name, { create: true })).createWritable();
+    await out.write(file);
+    await out.close();
+  }
+  await root.removeEntry("biblioteca", { recursive: true });
+}
+
+async function boot() {
+  if (!ME.auth) { return; }
+  syncedSnap = loadSnap();
+  await importLegacy();
+  renderLists();
+  await refreshLists();
+  setInterval(refreshLists, 120000);  // para ver pronto lo que comparten conmigo
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { refreshLists(); } });
+  window.addEventListener("online", refreshLists);
+}
+
+// Compartir una lista por email
+const shareDialog = document.getElementById("share-dialog");
+let sharingId = null;
+
+function shareMsg(text, isError) {
+  const el = document.getElementById("share-msg");
+  el.textContent = text || "";
+  el.className = isError ? "err" : "";
+}
+
+function renderShares(emails) {
+  const ul = document.getElementById("share-list");
+  ul.replaceChildren();
+  if (!emails.length) {
+    const li = document.createElement("li");
+    li.textContent = "Aún no la compartes con nadie.";
+    ul.append(li);
+    return;
+  }
+  for (const email of emails) {
+    const li = document.createElement("li");
+    const span = document.createElement("span");
+    span.textContent = email;
+    li.append(span, listButton("✕", "Dejar de compartir con " + email, async () => {
+      try { renderShares((await apiJson("DELETE", "/api/lists/" + encodeURIComponent(sharingId) + "/share?" + new URLSearchParams({ email }))).shared_with); shareMsg(""); }
+      catch (e) { shareMsg(e.message, true); }
+    }));
+    ul.append(li);
+  }
+}
+
+async function openShare(list) {
+  try {
+    if (!(await syncLists())) { toast("Hace falta conexión con el servidor para compartir.", true); return; }  // la lista debe existir allí
+    const data = await apiJson("GET", "/api/lists");
+    const mine = data.owned.find((l) => l.id === list.id);
+    if (!mine) { toast("La lista todavía no está guardada en tu cuenta.", true); return; }
+    sharingId = list.id;
+    document.getElementById("share-title").textContent = "Compartir «" + list.name + "»";
+    document.getElementById("share-email").value = "";
+    shareMsg("");
+    renderShares(mine.shared_with);
+    shareDialog.showModal();
+  } catch (e) { toast(e.message, true); }
+}
+
+document.getElementById("list-share").addEventListener("click", () => { const l = openList(); if (l && !l.virtual && !l.shared) { openShare(l); } });
+document.getElementById("share-close").addEventListener("click", () => shareDialog.close());
+document.getElementById("share-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = document.getElementById("share-email");
+  try {
+    const data = await apiJson("POST", "/api/lists/" + encodeURIComponent(sharingId) + "/share", { email: input.value });
+    renderShares(data.shared_with);
+    shareMsg("Compartida con " + input.value.trim().toLowerCase() + ".");
+    input.value = "";
+  } catch (e) { shareMsg(e.message, true); }
+});
+document.getElementById("list-copy").addEventListener("click", () => {
+  const src = openList();
+  if (!src || !src.shared) { return; }
+  let name = src.name, n = 2;
+  while (nameTaken(lists, name, null)) { name = cleanName(src.name.slice(0, MAX_NAME - 5) + " (" + n++ + ")"); }
+  const made = createList(lists, name);
+  if (made.error) { toast(made.error, true); return; }
+  addTracks(lists, made.list.id, src.tracks);
+  if (persistLists()) { openListId = null; renderLists(); toast("Copia guardada como «" + made.list.name + "»."); }
+});
+
+// Mi cuenta: contraseña, cerrar sesión y (master) usuarios
+const acct = document.getElementById("account-dialog");
+function acctMsg(id, text, isError) { const el = document.getElementById(id); el.textContent = text || ""; el.className = isError ? "err" : ""; }
+
+async function renderAdminUsers() {
+  const ul = document.getElementById("admin-users");
+  try {
+    const data = await apiJson("GET", "/api/admin/users");
+    ul.replaceChildren();
+    for (const u of data.users) {
+      const li = document.createElement("li");
+      const who = document.createElement("span");
+      who.textContent = u.email + (u.role === "master" ? " (master)" : "");
+      li.append(who);
+      if (u.role !== "master") {
+        li.append(listButton("Nueva contraseña", "Poner una contraseña nueva a " + u.email, () => {
+          document.getElementById("admin-reset").hidden = false;
+          document.getElementById("admin-reset").dataset.uid = String(u.id);
+          document.getElementById("admin-reset-who").textContent = u.email;
+          document.getElementById("admin-reset-pw").focus();
+        }), listButton("Eliminar", "Eliminar a " + u.email, async () => {
+          if (!window.confirm("¿Eliminar a " + u.email + "? Se borran su cuenta y sus listas.")) { return; }
+          try { await apiJson("DELETE", "/api/admin/users/" + u.id); acctMsg("admin-msg", "Usuario eliminado."); renderAdminUsers(); }
+          catch (e) { acctMsg("admin-msg", e.message, true); }
+        }));
+      }
+      ul.append(li);
+    }
+  } catch (e) { acctMsg("admin-msg", e.message, true); }
+}
+
+if (ME.auth) {
+  const btn = document.getElementById("account-btn");
+  btn.hidden = false;
+  document.getElementById("account-name").textContent = ME.email.split("@")[0];
+  btn.title = ME.email;
+  document.getElementById("account-email").textContent = ME.email + (ME.role === "master" ? " · usuario master" : "");
+  document.getElementById("pw-form").hidden = ME.role === "master";
+  document.getElementById("master-note").hidden = ME.role !== "master";
+  document.getElementById("admin-section").hidden = ME.role !== "master";
+  btn.addEventListener("click", () => {
+    acctMsg("pw-msg", ""); acctMsg("admin-msg", "");
+    document.getElementById("admin-reset").hidden = true;
+    acct.showModal();
+    if (ME.role === "master") { renderAdminUsers(); }
+  });
+  document.getElementById("account-close").addEventListener("click", () => acct.close());
+  document.getElementById("logout-btn").addEventListener("click", async () => {
+    try { await apiJson("POST", "/api/auth/logout"); } catch (e) { /* si ya caducó, igual se sale */ }
+    try { for (const k of await caches.keys()) { if (k.startsWith("sd-shell-")) { await caches.delete(k); } } } catch (e) { /* sin caché */ }
+    location.replace("/");
+  });
+  document.getElementById("pw-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await apiJson("POST", "/api/auth/password", { current: document.getElementById("pw-current").value, new: document.getElementById("pw-new").value });
+      ev.target.reset();
+      acctMsg("pw-msg", "Contraseña cambiada. Se cerró tu sesión en los demás dispositivos.");
+    } catch (e) { acctMsg("pw-msg", e.message, true); }
+  });
+  document.getElementById("admin-create").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await apiJson("POST", "/api/admin/users", { email: document.getElementById("admin-email").value, password: document.getElementById("admin-pw").value });
+      ev.target.reset();
+      acctMsg("admin-msg", "Usuario creado. Dale su email y la contraseña inicial.");
+      renderAdminUsers();
+    } catch (e) { acctMsg("admin-msg", e.message, true); }
+  });
+  document.getElementById("admin-reset").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await apiJson("POST", "/api/admin/users/" + ev.target.dataset.uid + "/password", { password: document.getElementById("admin-reset-pw").value });
+      ev.target.reset();
+      ev.target.hidden = true;
+      acctMsg("admin-msg", "Contraseña cambiada; se cerraron sus sesiones.");
+    } catch (e) { acctMsg("admin-msg", e.message, true); }
+  });
+  document.getElementById("admin-reset-cancel").addEventListener("click", () => { document.getElementById("admin-reset").hidden = true; });
+}
+boot();
+
 // la carpeta se restaura antes del primer sondeo: si hay algo por guardar, ya se sabe dónde
 initFolder().then(poll).then(() => { if (submit.disabled) start(); });
+</script>
+</body>
+</html>
+"""
+
+
+LOGIN_PAGE = """<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Iniciar sesión — Silent Download</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" id="theme-color" content="#f7fafa">
+<link rel="icon" type="image/png" sizes="64x64" href="/icons/favicon-64.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script>
+(function () {
+  let mode = "system";
+  try { mode = localStorage.getItem("theme") || "system"; } catch (e) { /* sin almacenamiento */ }
+  const dark = mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+  document.getElementById("theme-color").content = dark ? "#0f1415" : "#f7fafa";
+})();
+</script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center;
+         background: var(--color-bg); color: var(--color-text); padding: 1rem; box-sizing: border-box; }
+  main { width: min(24rem, 100%); }
+  h1 { margin: 0 0 .2rem; color: var(--color-primary); font-size: 1.6rem; text-align: center; }
+  p.sub { margin: 0 0 1rem; text-align: center; color: var(--color-text-muted); }
+  form { display: grid; gap: .7rem; padding: 1.2rem; border: 1px solid var(--color-border); border-radius: .8rem;
+         background: var(--color-surface, var(--color-bg)); }
+  label { display: grid; gap: .25rem; font-size: .9rem; }
+  input { padding: .6rem .7rem; border-radius: .4rem; border: 1px solid var(--color-border); font: inherit;
+          background: var(--color-bg); color: var(--color-text); }
+  button { padding: .65rem 1rem; border: 0; border-radius: .4rem; font: inherit; font-weight: 600; cursor: pointer;
+           background: var(--color-primary); color: var(--color-on-primary, #fff); }
+  button:disabled { opacity: .6; cursor: wait; }
+  #login-error { min-height: 1.2rem; margin: 0; color: #b3261e; font-size: .9rem; }
+  .note { margin-top: 1rem; font-size: .8rem; text-align: center; color: var(--color-text-muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Silent Download</h1>
+  <p class="sub">Inicia sesión para continuar</p>
+  <form id="login-form" autocomplete="on">
+    <label>Email <input type="email" id="login-email" name="email" autocomplete="username" required maxlength="254" autofocus></label>
+    <label>Contraseña <input type="password" id="login-password" name="password" autocomplete="current-password" required maxlength="200"></label>
+    <p id="login-error" role="alert"></p>
+    <button type="submit" id="login-submit">Entrar</button>
+  </form>
+  <p class="note">¿No tienes cuenta? Pídesela a quien administra esta aplicación.</p>
+</main>
+<script>
+const APP_VERSION = "@@APP_VERSION@@";
+const form = document.getElementById("login-form");
+const errorEl = document.getElementById("login-error");
+const button = document.getElementById("login-submit");
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  errorEl.textContent = "";
+  button.disabled = true;
+  try {
+    const resp = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: document.getElementById("login-email").value, password: document.getElementById("login-password").value }),
+    });
+    if (resp.ok) { location.replace("/"); return; }
+    let detail = "No se pudo iniciar sesión.";
+    try { detail = (await resp.json()).detail || detail; } catch (e) { /* respuesta sin JSON */ }
+    errorEl.textContent = detail;
+  } catch (e) {
+    errorEl.textContent = "Sin conexión con el servidor. Inténtalo de nuevo cuando vuelva la red.";
+  }
+  button.disabled = false;
+});
 </script>
 </body>
 </html>
@@ -3195,7 +3719,8 @@ class Sessions:
                     roots.append(state.root)
         return roots
 
-    def get(self, sid: str | None) -> tuple[str, DownloadState]:
+    def get(self, sid: str | None, adopt: bool = False) -> tuple[str, DownloadState]:
+        """`adopt`: la clave la pone el servidor (id de usuario con login) y se usa tal cual; si no, se acuña una nueva."""
         evicted: list[Path] = []
         with self.lock:
             now = self._clock()
@@ -3206,7 +3731,7 @@ class Sessions:
                 self._seen[sid] = now
                 result = sid, self._by_id[sid]
             else:
-                sid = secrets.token_urlsafe(24)  # nunca se reutiliza un id que mande el cliente
+                sid = sid if adopt and sid else secrets.token_urlsafe(24)  # nunca se reutiliza un id que mande el cliente
                 state = self._by_id[sid] = DownloadState()
                 self._seen[sid] = now
                 for old in list(self._by_id):
@@ -3296,8 +3821,24 @@ def _too_many(detail: str, wait: float, status_code: int = 429) -> JSONResponse:
 def create_app() -> FastAPI:
     app = FastAPI(title="Silent Download", docs_url=None, redoc_url=None, openapi_url=None)
     clean_stale_temp()
+    use_auth = auth_enabled()
+    users: accounts.Accounts | None = None
+    if use_auth:
+        master_email = os.environ.get(ENV_MASTER_EMAIL, "").strip()
+        master_password = os.environ.get(ENV_MASTER_PASSWORD, "")
+        if not master_email or not master_password:
+            raise RuntimeError(
+                f"Define {ENV_MASTER_EMAIL} y {ENV_MASTER_PASSWORD} (el usuario master), "
+                f"o {ENV_AUTH}=off para desactivar el login (solo para uso local)."
+            )
+        users = accounts.Accounts(default_db_path())
+        try:
+            users.ensure_master(master_email, master_password)
+        except AccountError as exc:
+            raise RuntimeError(f"Usuario master no válido: {exc.message}") from exc
     sessions = Sessions()
     app.state.sessions = sessions  # solo lectura; lo usan las pruebas
+    app.state.accounts = users
     scheduler = Scheduler(MAX_CONCURRENT)
     limiter = SlidingWindowLimiter()
     start_lock = threading.Lock()  # hace atómico "comprobar cupos + reservar + encolar"
@@ -3323,23 +3864,170 @@ def create_app() -> FastAPI:
             return JSONResponse({"detail": "La petición es demasiado grande."}, status_code=413)
         ip = client_ip(request)
         wait = limiter.hit("api:" + ip, API_RATE_MAX, RATE_WINDOW)
-        if not wait and request.method == "POST":
+        if not wait and request.method == "POST" and not path.startswith(NO_POST_LIMIT_PREFIXES):
             wait = limiter.hit("post:" + ip, POST_RATE_MAX, RATE_WINDOW)
         if wait:
             return _too_many("Demasiadas peticiones.", wait)
         if path in NO_SESSION_PATHS or path.startswith(NO_SESSION_PREFIXES):
+            return await call_next(request)
+        if users is not None:  # con login: cada usuario tiene su propio estado, sin cookie anónima
+            if path in AUTH_PUBLIC_PATHS:
+                return await call_next(request)
+            token = request.cookies.get(AUTH_COOKIE)
+            user = users.user_for_token(token)
+            if user is None:
+                return JSONResponse({"detail": "Inicia sesión para continuar."}, status_code=401)
+            request.state.user, request.state.token = user, token
+            request.state.dl = sessions.get(f"u{user.id}", adopt=True)[1]
             return await call_next(request)
         sid, request.state.dl = sessions.get(request.cookies.get(SESSION_COOKIE))
         response = await call_next(request)
         response.set_cookie(SESSION_COOKIE, sid, httponly=True, samesite="lax")
         return response
 
-    page_version = pwa.version(PAGE, THEME_CSS)  # cambia cuando cambia la app: renueva la caché del service worker
+    page_version = pwa.version(PAGE, THEME_CSS, LOGIN_PAGE)  # cambia cuando cambia la app: renueva la caché del service worker
     page_html = PAGE.replace("@@APP_VERSION@@", page_version)
+    login_html = LOGIN_PAGE.replace("@@APP_VERSION@@", page_version)
+
+    def me_json(user: User | None) -> dict:
+        if user is None:  # sin login (SILENT_DOWNLOAD_AUTH=off): un único usuario local, todo queda en este navegador
+            return {"id": "local", "email": "", "role": "master", "auth": False}
+        return {"id": user.id, "email": user.email, "role": user.role, "auth": True}
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> HTMLResponse:
-        return HTMLResponse(page_html, headers={"Cache-Control": "no-cache"})
+    def index(request: Request) -> HTMLResponse:
+        user = None
+        if users is not None:
+            user = users.user_for_token(request.cookies.get(AUTH_COOKIE))
+            if user is None:
+                return HTMLResponse(login_html, headers={"Cache-Control": "no-store", "X-SD-Page": "login"})
+        me = json.dumps(me_json(user)).replace("<", "\\u003c")
+        return HTMLResponse(page_html.replace("@@ME@@", me), headers={"Cache-Control": "no-cache", "Vary": "Cookie"})
+
+    def current_user(request: Request) -> User:
+        user = getattr(request.state, "user", None)
+        if user is None:
+            raise AccountError("El login está desactivado en este servidor.", 404)
+        return user
+
+    def master_user(request: Request) -> User:
+        user = current_user(request)
+        if not user.is_master:
+            raise AccountError("Solo el usuario master puede hacer esto.", 403)
+        return user
+
+    @app.exception_handler(AccountError)
+    async def account_error(request: Request, exc: AccountError) -> JSONResponse:
+        return JSONResponse({"detail": exc.message}, status_code=exc.status)
+
+    class LoginRequest(BaseModel):
+        email: str = Field("", max_length=254)
+        password: str = Field("", max_length=accounts.MAX_PASSWORD + 1)
+
+    class PasswordRequest(BaseModel):
+        current: str = Field("", max_length=accounts.MAX_PASSWORD + 1)
+        new: str = Field("", max_length=accounts.MAX_PASSWORD + 1)
+
+    class NewUserRequest(BaseModel):
+        email: str = Field("", max_length=254)
+        password: str = Field("", max_length=accounts.MAX_PASSWORD + 1)
+
+    class ResetPasswordRequest(BaseModel):
+        password: str = Field("", max_length=accounts.MAX_PASSWORD + 1)
+
+    class ListRequest(BaseModel):
+        name: str = Field("", max_length=300)
+        tracks: list[Any] = Field(default_factory=list, max_length=300)  # cada elemento se valida y limpia en accounts
+
+    class ShareRequest(BaseModel):
+        email: str = Field("", max_length=254)
+
+    def secure_cookie(request: Request) -> bool:
+        return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request) -> JSONResponse:
+        return JSONResponse(me_json(getattr(request.state, "user", None)), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/auth/login")
+    def auth_login(req: LoginRequest, request: Request) -> JSONResponse:
+        if users is None:
+            raise AccountError("El login está desactivado en este servidor.", 404)
+        wait = limiter.hit("login-ip:" + client_ip(request), LOGIN_IP_MAX, LOGIN_WINDOW)
+        if not wait:
+            wait = limiter.hit("login:" + req.email.strip().lower()[:254], LOGIN_EMAIL_MAX, LOGIN_WINDOW)
+        if wait:
+            return _too_many("Demasiados intentos de inicio de sesión.", wait)
+        user = users.authenticate(req.email, req.password)
+        if user is None:
+            return JSONResponse({"detail": "Email o contraseña incorrectos."}, status_code=401)
+        response = JSONResponse(me_json(user), headers={"Cache-Control": "no-store"})
+        response.set_cookie(AUTH_COOKIE, users.new_token(user.id), httponly=True, samesite="strict",
+                            secure=secure_cookie(request), max_age=accounts.TOKEN_TTL)
+        return response
+
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request) -> JSONResponse:
+        current_user(request)
+        users.revoke(request.state.token)
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(AUTH_COOKIE)
+        return response
+
+    @app.post("/api/auth/password")
+    def auth_password(req: PasswordRequest, request: Request) -> JSONResponse:
+        user = current_user(request)
+        users.change_own_password(user.id, req.current, req.new, request.state.token)
+        return JSONResponse({"ok": True})
+
+    @app.get("/api/lists")
+    def lists_get(request: Request) -> JSONResponse:
+        user = current_user(request)
+        return JSONResponse(users.get_lists(user), headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/lists/{list_id}")
+    def lists_put(list_id: str, req: ListRequest, request: Request) -> JSONResponse:
+        user = current_user(request)
+        return JSONResponse(users.put_list(user, list_id, req.name, req.tracks))
+
+    @app.delete("/api/lists/{list_id}")
+    def lists_delete(list_id: str, request: Request) -> JSONResponse:
+        user = current_user(request)
+        users.delete_list(user, list_id)
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/lists/{list_id}/share")
+    def lists_share(list_id: str, req: ShareRequest, request: Request) -> JSONResponse:
+        user = current_user(request)
+        return JSONResponse({"shared_with": users.share(user, list_id, req.email)})
+
+    @app.delete("/api/lists/{list_id}/share")
+    def lists_unshare(list_id: str, request: Request, email: str = Query("", max_length=254)) -> JSONResponse:
+        user = current_user(request)
+        return JSONResponse({"shared_with": users.unshare(user, list_id, email)})
+
+    @app.get("/api/admin/users")
+    def admin_users(request: Request) -> JSONResponse:
+        master_user(request)
+        return JSONResponse({"users": users.list_users()}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/admin/users", status_code=201)
+    def admin_create(req: NewUserRequest, request: Request) -> JSONResponse:
+        master_user(request)
+        created = users.create_user(req.email, req.password)
+        return JSONResponse({"id": created.id, "email": created.email, "role": created.role}, status_code=201)
+
+    @app.delete("/api/admin/users/{uid}")
+    def admin_delete(uid: int, request: Request) -> JSONResponse:
+        master_user(request)
+        users.delete_user(uid)
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/admin/users/{uid}/password")
+    def admin_password(uid: int, req: ResetPasswordRequest, request: Request) -> JSONResponse:
+        master_user(request)
+        users.set_password(uid, req.password)
+        return JSONResponse({"ok": True})
 
     @app.get("/api/version")
     def app_version() -> JSONResponse:
@@ -3577,7 +4265,17 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+def __getattr__(name: str):
+    """`web.app` se crea al pedirlo (no al importar): así el módulo se puede importar sin tener el master configurado."""
+    if name == "app":
+        global _app
+        if _app is None:
+            _app = create_app()
+        return _app
+    raise AttributeError(name)
+
+
+_app: FastAPI | None = None
 
 
 def main() -> None:
@@ -3585,4 +4283,8 @@ def main() -> None:
 
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
-    uvicorn.run(app, host=host, port=port)
+    try:
+        application = create_app()
+    except RuntimeError as exc:
+        raise SystemExit(f"Error de configuración: {exc}") from exc
+    uvicorn.run(application, host=host, port=port)

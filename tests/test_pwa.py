@@ -120,9 +120,9 @@ def test_service_worker_headers_and_scope(client):
 def test_service_worker_version_follows_the_app_content(client):
     one = client.get("/sw.js").text
     assert "@@" not in one
-    ver = pwa.version(web.PAGE, web.THEME_CSS)
+    ver = pwa.version(web.PAGE, web.THEME_CSS, web.LOGIN_PAGE)
     assert f'"sd-shell-{ver}"' in one
-    assert pwa.version(web.PAGE + " cambio", web.THEME_CSS) != ver  # otra página, otra caché (y la vieja se borra)
+    assert pwa.version(web.PAGE + " cambio", web.THEME_CSS, web.LOGIN_PAGE) != ver  # otra página, otra caché (y la vieja se borra)
     assert client.get("/sw.js").text == one  # estable entre peticiones
 
 

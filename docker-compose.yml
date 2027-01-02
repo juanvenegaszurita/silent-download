@@ -1,0 +1,25 @@
+# Ejemplo para desplegar con Docker Compose (también sirve como referencia para Coolify).
+# Uso:  SILENT_DOWNLOAD_MASTER_EMAIL=tu@email.com SILENT_DOWNLOAD_MASTER_PASSWORD='una-clave-larga' docker compose up -d --build
+# (o ponlas en un archivo .env junto a este, que no se sube al repositorio)
+services:
+  silent-download:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # Usuario master: obligatorio, sin él el contenedor no arranca.
+      SILENT_DOWNLOAD_MASTER_EMAIL: ${SILENT_DOWNLOAD_MASTER_EMAIL:?Define SILENT_DOWNLOAD_MASTER_EMAIL}
+      SILENT_DOWNLOAD_MASTER_PASSWORD: ${SILENT_DOWNLOAD_MASTER_PASSWORD:?Define SILENT_DOWNLOAD_MASTER_PASSWORD}
+      # Si publicas el puerto sin un proxy delante (Caddy, Nginx, Traefik, Coolify), quita esta línea:
+      # con ella las IP para los límites se leen de X-Forwarded-For, que un cliente directo podría falsificar.
+      TRUST_FORWARDED_FOR: "1"
+    volumes:
+      # Cuentas, sesiones y listas de reproducción (SQLite). Si no se monta, se pierden al recrear el contenedor.
+      - sd-data:/data
+      # Archivos de la CLI (la interfaz web entrega los suyos al navegador y los borra del servidor).
+      - sd-downloads:/downloads
+
+volumes:
+  sd-data:
+  sd-downloads:

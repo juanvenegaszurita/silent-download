@@ -17,7 +17,11 @@ RUN useradd --create-home --uid 1000 app
 RUN mkdir -p /downloads && chown app:app /downloads
 ENV SILENT_DOWNLOAD_DIR=/downloads
 
-# Interfaz web (sin autenticación propia: protégela en Coolify o con un proxy)
+# Cuentas (usuarios, contraseñas y listas): monta aquí un volumen persistente en Coolify o se pierden al redesplegar
+RUN mkdir -p /data && chown app:app /data
+ENV SILENT_DOWNLOAD_DB=/data/silent-download.db
+# Login obligatorio: define SILENT_DOWNLOAD_MASTER_EMAIL y SILENT_DOWNLOAD_MASTER_PASSWORD (el contenedor no arranca sin ellas)
+
 ENV PORT=8000
 # Coolify pone un proxy delante: los límites por IP usan la IP que añade ese proxy en X-Forwarded-For.
 # Quita esta variable si publicas el contenedor sin proxy (el encabezado sería falsificable).

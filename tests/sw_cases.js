@@ -39,7 +39,8 @@ function makeWorld() {
     world.log.push(href);
     if (req && req.cache) { world.cacheModes.push(req.cache); }
     if (world.offline) { throw new TypeError("Failed to fetch"); }
-    return new Response("red:" + new URL(href).pathname, { status: world.networkStatus });
+    const isRoot = new URL(href).pathname === "/";
+    return new Response("red:" + new URL(href).pathname, { status: world.networkStatus, headers: world.loginPage && isRoot ? { "X-SD-Page": "login" } : {} });
   };
   const self = {
     location: { origin: ORIGIN },
@@ -86,6 +87,19 @@ test("install descarga de forma forzada (salta la caché HTTP) y falla si algo n
   bad.networkStatus = 500;
   await assert.rejects(Promise.all(fire(bad, "install").waits), /No se pudo descargar/);
   assert.strictEqual(bad.skipped, false);  // una instalación a medias no reemplaza la versión buena
+});
+
+test("la pantalla de login nunca se guarda como si fuera la aplicación", async () => {
+  const w = makeWorld();
+  w.loginPage = true;   // el servidor responde el login (sin sesión)
+  await Promise.all(fire(w, "install").waits);
+  const [name] = [...w.store.keys()];
+  assert.ok(![...w.store.get(name).keys()].some((h) => new URL(h).pathname === "/"));   // el resto sí
+  assert.strictEqual(await text(fire(w, "fetch", nav("/")).responded), "red:/");          // se muestra
+  assert.strictEqual(await (await w.caches.open(name)).match("/"), undefined);            // pero no se guarda
+  w.loginPage = false;
+  await text(fire(w, "fetch", nav("/")).responded);
+  assert.strictEqual(await (await (await w.caches.open(name)).match("/")).text(), "red:/");
 });
 
 test("activate borra solo las cachés viejas de la app y toma el control", async () => {

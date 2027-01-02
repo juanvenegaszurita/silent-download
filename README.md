@@ -58,7 +58,7 @@ silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
 - Un video suelto se entrega una sola vez (`/api/file`) y se borra del servidor; `SILENT_DOWNLOAD_DIR` aplica solo a la CLI.
 - Se muestra el porcentaje de descarga (barra y %) del video suelto y de cada video de una lista. El % es aproximado: suma los flujos de imagen y audio y llega a 100 solo al terminar.
 - Reintentar: si un video suelto o una lista fallan, aparece el botón «Reintentar» (repite la petición). En una lista, cada video con error tiene su propio «Reintentar» (`POST /api/downloads/{n}/retry`), que no repite los que ya están listos.
-- Sesiones: cada navegador tiene su propia sesión (cookie `sd_session`, sin login) con su descarga activa y su historial (`/api/history`, últimas 20). Recargar la página no pierde el avance ni el formulario; el historial dura mientras el servidor siga en marcha (está en memoria) y se expulsan las sesiones inactivas por encima de 200. Una sesión sin actividad durante 30 minutos (y sin descarga en curso) caduca y se borran sus archivos sin recoger; al arrancar, el servidor borra los temporales `silent-download-*` de más de una hora que dejó un reinicio o una caída.
+- Sesiones: cada usuario tiene su propia sesión con su descarga activa y su historial (`/api/history`, últimas 20); con `SILENT_DOWNLOAD_AUTH=off` la sesión es por navegador (cookie `sd_session`). Recargar la página no pierde el avance ni el formulario; el historial dura mientras el servidor siga en marcha (está en memoria) y se expulsan las sesiones inactivas por encima de 200. Una sesión sin actividad durante 30 minutos (y sin descarga en curso) caduca y se borran sus archivos sin recoger; al arrancar, el servidor borra los temporales `silent-download-*` de más de una hora que dejó un reinicio o una caída.
 - Cola de espera y límites anti-abuso (constantes al inicio de `web.py`):
   - Solo se descargan a la vez `MAX_CONCURRENT` (3); las demás esperan en una cola FIFO y la página muestra «En cola: posición N de M» con un botón «Salir de la cola». Con `MAX_QUEUE` (20) en espera se responde 503.
   - Cada IP puede tener como mucho `MAX_JOBS_PER_IP` (2) descargas en cola o en curso, aunque cambie de cookie.
@@ -106,15 +106,31 @@ silent-download-web          # http://127.0.0.1:8000 (variables: HOST, PORT)
 - Tema día / noche / sistema (botón arriba a la derecha; se recuerda en el navegador). Los tokens de color están en `src/silent_download/theme.py` y se sirven en `/theme.css`.
 - Listas de reproducción: marca «Es una lista de reproducción» y pega una URL con `list=`. Se muestra cada video con su estado (En espera / Descargando / Listo / Error) y un enlace «Guardar»; un video que falla no detiene los demás. Máximo 100 videos por lista. Los archivos quedan disponibles (`/api/file/{n}`) hasta que se inicia otra descarga.
 
-> **Advertencia de seguridad:** la interfaz web **no tiene autenticación**. Cualquiera con acceso a la URL puede descargar contenido desde tu servidor. Protégela en el despliegue (por ejemplo, autenticación básica o SSO en Coolify, o un proxy) y no la expongas sin protección a Internet.
+## Login, usuarios y privacidad
+La interfaz web **exige iniciar sesión**. No hay registro abierto: el usuario **master** (definido por variables de entorno) crea las cuentas.
+
+| Variable | Para qué |
+| --- | --- |
+| `SILENT_DOWNLOAD_MASTER_EMAIL` | Email del usuario master (obligatoria). |
+| `SILENT_DOWNLOAD_MASTER_PASSWORD` | Contraseña del master, mínimo 8 caracteres (obligatoria). Se aplica en cada arranque: cambiarla aquí cambia la clave y cierra sus sesiones. |
+| `SILENT_DOWNLOAD_DB` | Archivo SQLite con usuarios, sesiones y listas (por defecto `~/.silent-download/silent-download.db`; en la imagen, `/data/silent-download.db`). **Móntalo en un volumen persistente.** |
+| `SILENT_DOWNLOAD_AUTH=off` | Desactiva el login. Solo para uso local: cualquiera con acceso a la URL puede usar el servidor. |
+
+Sin las dos variables del master (y sin `AUTH=off`) el servidor **no arranca** y explica qué falta, para que un olvido no deje la aplicación abierta.
+
+- **Todo es personal.** Cada usuario tiene su propio estado de descarga, historial, archivos pendientes de recoger, listas, biblioteca de descargas, posiciones guardadas y preferencias. El master **no** ve nada de los demás: solo gestiona cuentas (crear, restablecer contraseña, eliminar). En el navegador, lo que se guarda lleva el id del usuario, así que dos personas en el mismo equipo no ven lo de la otra (la biblioteca de la app en OPFS también es por usuario).
+- **Compartir**: una lista de reproducción se comparte **por email** (botón «👥 Compartir» dentro de la lista). Quien tenga ese email la ve en «Compartidas conmigo», **solo para escucharla** (puede guardar una copia en sus listas). Los cambios del dueño llegan a quien la recibe; el dueño puede dejar de compartir cuando quiera. Se puede compartir con un email aún sin cuenta: la verá al crearse. Hasta 20 emails por lista. Nada más se comparte.
+- **Seguridad**: contraseñas con *scrypt* y sal propia; la cookie de sesión (`sd_auth`) es `HttpOnly`, `SameSite=Strict` y `Secure` tras HTTPS (también detrás de un proxy con `X-Forwarded-Proto`), dura 30 días y se guarda en el servidor solo como hash; cambiar la contraseña cierra las demás sesiones; los intentos de login están limitados (5 por email y 20 por IP cada 5 min) y el mensaje de error no revela si el email existe. Toda la API (búsqueda, descargas, listas…) responde 401 sin sesión; solo son públicos `/health`, `/api/version` y lo estático de la PWA.
+- **Cuentas antiguas**: lo guardado en el navegador antes del login (listas, biblioteca) se ofrece **una sola vez** a quien inicie sesión primero (pregunta si lo quiere pasar a su cuenta). Los archivos de la biblioteca de la app se copian a la carpeta de ese usuario.
+- **Sin conexión**: las listas se guardan también en una copia local; los cambios hechos sin red se envían al servidor al volver. La PWA nunca guarda la pantalla de login como si fuera la aplicación, y al cerrar sesión se borra la copia guardada de la página.
 
 ## Despliegue en Coolify
 El `Dockerfile` de la raíz construye una imagen con la CLI, la interfaz web, `yt-dlp` y ffmpeg. Corre como usuario sin privilegios (`app`, UID 1000), arranca la web en el puerto **8000** y declara un `HEALTHCHECK` sobre `/health`. La CLI sigue disponible desde la terminal del contenedor.
 
-1. En Coolify crea un recurso desde el repositorio con el build pack **Dockerfile** y puerto expuesto **8000**. No hace falta `docker-compose`.
-2. **Protege el acceso** (ver la advertencia de seguridad de arriba).
-3. En **Persistent Storage** añade un volumen montado en `/downloads` para conservar los archivos entre reinicios y redespliegues.
-4. (Opcional) En **Environment Variables** define `SILENT_DOWNLOAD_DIR` para cambiar la carpeta base. Por defecto es `/downloads`.
+1. En Coolify crea un recurso desde el repositorio con el build pack **Dockerfile** y puerto expuesto **8000**. `docker-compose` es opcional: el `docker-compose.yml` de la raíz ya define los volúmenes `/data` y `/downloads` y pide las variables del master (`docker compose up -d --build`). Con un volumen *con nombre* el propietario se hereda de la imagen (UID 1000); con una carpeta del servidor (*bind mount*, p. ej. `./data:/data`) hay que darle ese propietario: `chown 1000:1000 ./data`.
+2. En **Environment Variables** define `SILENT_DOWNLOAD_MASTER_EMAIL` y `SILENT_DOWNLOAD_MASTER_PASSWORD` (ver «Login, usuarios y privacidad»): sin ellas el contenedor no arranca.
+3. En **Persistent Storage** añade un volumen en `/data` (**cuentas, sesiones y listas**: si no lo montas se pierden al redesplegar) y otro en `/downloads` si quieres conservar los archivos de la CLI. Ambos deben pertenecer al UID 1000.
+4. (Opcional) Define `SILENT_DOWNLOAD_DIR` para cambiar la carpeta base. Por defecto es `/downloads`.
 5. Despliega y abre la URL del servicio. También puedes usar la **Terminal** del servicio:
    ```bash
    silent-download https://youtu.be/XXXX --audio -o /downloads/musica

@@ -19,7 +19,7 @@ def test_page_embeds_the_same_version_the_server_and_service_worker_publish():
     html = client.get("/").text
     latest = client.get("/api/version").json()["version"]
     assert "@@" not in html
-    assert version_in(html) == latest == pwa.version(web.PAGE, web.THEME_CSS)
+    assert version_in(html) == latest == pwa.version(web.PAGE, web.THEME_CSS, web.LOGIN_PAGE)
     assert f'"sd-shell-{latest}"' in client.get("/sw.js").text
 
 

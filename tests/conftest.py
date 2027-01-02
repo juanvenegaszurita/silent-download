@@ -4,6 +4,13 @@ from silent_download import web
 
 
 @pytest.fixture(autouse=True)
+def login_off_by_default(monkeypatch, tmp_path):
+    """Las pruebas de la interfaz y la API usan el modo sin login; las de cuentas (test_auth*.py) lo activan."""
+    monkeypatch.setenv(web.ENV_AUTH, "off")
+    monkeypatch.setenv(web.ENV_DB, str(tmp_path / "accounts.db"))
+
+
+@pytest.fixture(autouse=True)
 def relaxed_limits(monkeypatch):
     """Los tests sondean sin parar desde una misma IP: se desactivan los límites por defecto.
 

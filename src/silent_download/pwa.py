@@ -83,9 +83,11 @@ async function precache(cache) {
   await Promise.all(SHELL.map(async (path) => {
     const resp = await fetch(new Request(self.location.origin + path, { cache: "reload" }));
     if (!resp || !resp.ok) { throw new Error("No se pudo descargar " + path); }
-    await cache.put(path, resp);
+    if (!isLogin(resp)) { await cache.put(path, resp); }  // sin sesión «/» es el login: no se guarda como aplicación
   }));
 }
+
+function isLogin(resp) { return !!(resp.headers && resp.headers.get("X-SD-Page") === "login"); }
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -99,7 +101,8 @@ async function networkFirst(request) {
   const cache = await caches.open(CACHE);
   try {
     const fresh = await fetch(request);
-    if (fresh && fresh.ok) { cache.put("/", fresh.clone()); }  // siempre se guarda como «/», sea cual sea la query o el #
+    // siempre se guarda como «/», sea cual sea la query o el #; la pantalla de login no (no es la aplicación)
+    if (fresh && fresh.ok && !isLogin(fresh)) { cache.put("/", fresh.clone()); }
     return fresh;
   } catch (err) {
     const cached = await cache.match("/", { ignoreSearch: true });

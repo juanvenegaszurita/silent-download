@@ -119,6 +119,6 @@ def test_page_wires_shortcuts_speed_resume_and_pip():
                    'document.addEventListener("keyup"', "requestPictureInPicture()", "document.pictureInPictureEnabled",
                    "setPlaybackRate(best)", "el.defaultPlaybackRate = el.playbackRate = prefs.speed",
                    "startSeconds: at", "start: at }", '"loadedmetadata"', "forgetResume(currentTrack())",
-                   'localStorage.setItem("sd.resume"', "window.addEventListener(\"blur\""):
+                   'ustore.setItem("sd.resume"', "window.addEventListener(\"blur\""):
         assert marker in page, marker
     assert page.count("forgetResume(currentTrack())") == 2  # al terminar, tanto en local como en YouTube

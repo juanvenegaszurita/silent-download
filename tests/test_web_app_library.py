@@ -26,7 +26,7 @@ def test_app_library_is_the_default_when_the_browser_supports_it():
     assert 'const wanted = saved || "app"' in body
     assert "appSupported" in body
     # una elección anterior del usuario se respeta
-    assert 'localStorage.getItem("dest")' in body
+    assert 'ustore.getItem("dest")' in body
 
 
 def test_files_saved_in_the_app_library_are_read_without_permissions():
@@ -43,7 +43,7 @@ def test_app_library_folder_handle_is_never_cached():
     html = page()
     start = html.index("async function getAppDir")
     assert "appDir" not in html[start:start + 400] and "appDir =" not in html
-    assert 'getDirectoryHandle("biblioteca", { create: true })' in html[start:start + 400]
+    assert 'getDirectoryHandle(APP_DIR, { create: true })' in html[start:start + 400]
 
 
 def test_downloads_in_app_mode_are_saved_in_the_browser_not_sent_elsewhere():
